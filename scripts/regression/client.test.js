@@ -424,6 +424,35 @@ async function main() {
     assert.strictEqual(closes, 1, '同一会话只能关闭一次，重复关闭会使作品墙读取会话失效');
   });
 
+  console.log('\n[11] 新用户首次状态检查');
+  await test('C5 首次请求被并发更新打断时自动重取一次账号状态', async function () {
+    const fx = stubs.installClientGlobals();
+    const api = stubs.loadApi();
+    const session = require('../../miniprogram/utils/session-cache.js');
+    const status = {
+      ok: true, activated: false, isAdmin: false, role: 'other', name: '',
+      cleanupPending: false, canUpload: false, canShare: false, uploadScope: fx.uploadScope
+    };
+    fx.app.globalData.accessStatus = null;
+    fx.app.globalData.accessStatusTime = 0;
+    session.beginEntry();
+    let attempts = 0;
+    let resolveFirst;
+    wx.cloud.callFunction = function () {
+      attempts += 1;
+      if (attempts === 1) return new Promise(function (resolve) { resolveFirst = resolve; });
+      return Promise.resolve({ result: status });
+    };
+    const checking = api.getAccessStatus();
+    await new Promise(function (resolve) { setTimeout(resolve, 0); });
+    assert.strictEqual(attempts, 1, '首个状态请求应已开始');
+    api.invalidate(); // 模拟开通或数据更新在首个请求返回前完成。
+    resolveFirst({ result: status });
+    const result = await checking;
+    assert.strictEqual(result.uploadScope, fx.uploadScope);
+    assert.strictEqual(attempts, 2, '只读状态检查应自动恢复一次，不要求用户点重新检查');
+  });
+
   console.log('\n[回归结果] 客户端: 通过 ' + passed + ' / 失败 ' + failed);
   if (failed) {
     failures.forEach(function (item) {

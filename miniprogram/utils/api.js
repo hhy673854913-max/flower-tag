@@ -28,18 +28,26 @@ async function accessGate(action, data = {}) {
   if (mutations.has(action)) session.invalidate();
   return response.result;
 }
-function getAccessStatus(options = {}) {
-  const stamp = options.force ? session.forceReview() : session.capture();
-  return session.share(stamp, 'status', async () => {
+async function getAccessStatus(options = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const stamp = options.force ? session.forceReview() : session.capture();
     try {
-      const status = await accessGate('status');
-      session.commitStatus(stamp, status);
-      return status;
+      return await session.share(stamp, 'status', async () => {
+        try {
+          const status = await accessGate('status');
+          session.commitStatus(stamp, status);
+          return status;
+        } catch (error) {
+          session.fail(stamp);
+          throw error;
+        }
+      });
     } catch (error) {
-      session.fail(stamp);
-      throw error;
+      // 首次开通或并行更新可能使只读状态请求过期；重取一次即可，无需暴露内部时序冲突。
+      if (!error.staleSession || attempt === 1) throw error;
     }
-  });
+  }
+  throw session.staleError();
 }
 async function requireAccess() {
   const status = await getAccessStatus({ force: true });
