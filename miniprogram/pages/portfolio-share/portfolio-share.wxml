@@ -29,7 +29,7 @@
 
   <view class="works-grid" wx:if="{{records.length && !invalid}}">
     <view class="work-card {{!valid ? 'unconfirmed' : ''}}" wx:for="{{records}}" wx:key="_id" data-id="{{item._id}}" bindtap="openRecord">
-      <image wx:if="{{item.thumbnailUrl && !item.imageFailed}}" class="work-image" src="{{item.thumbnailUrl}}" mode="aspectFill" show-menu-by-longpress="{{false}}" data-id="{{item._id}}" data-url="{{item.thumbnailUrl}}" binderror="onImageError" />
+      <image wx:if="{{item.thumbnailUrl && !item.imageFailed}}" class="work-image" src="{{item.thumbnailUrl}}" mode="aspectFill" lazy-load show-menu-by-longpress="{{false}}" data-id="{{item._id}}" data-url="{{item.thumbnailUrl}}" binderror="onImageError" />
       <view class="image-state" wx:else>图片暂不可用</view>
       <view class="work-caption">{{item.caption}}</view>
       <view class="work-colors" wx:if="{{item.colors.length}}">

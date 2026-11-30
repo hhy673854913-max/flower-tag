@@ -1,4 +1,5 @@
 const CARD_FIELDS = ['_id', 'fileID', 'thumbFileID', 'category', 'style', 'flowersMain'];
+const createImageUrls = require('./image-urls');
 
 module.exports = function createRecordPage({
   db, cloud, works, getAccount, isAdmin, owner, ownedWhere, usable, publicStatus, fail
@@ -43,17 +44,17 @@ module.exports = function createRecordPage({
     if (page.some(record => owner(record) !== openid || record.deleting)) fail('作品已变化，请刷新');
     const ids = [...new Set(page.map(displayID).filter(id =>
       typeof id === 'string' && id.startsWith('cloud://')))];
-    const urls = {};
+    const urls = {}, expiresAt = {};
     if (ids.length) {
       // Only the server-selected display files on this page may receive URLs.
-      const signed = await cloud.getTempFileURL({ fileList: ids });
-      if (!signed || !Array.isArray(signed.fileList)) fail('图片链接读取失败，请重试');
+      const signed = await createImageUrls(cloud).sign(ids);
       for (const id of ids) {
         const file = signed.fileList.find(item => item.fileID === id);
         if (!file || !Number.isInteger(file.status)) fail('图片链接读取失败，请重试');
         if (file.status === 0) {
-          if (typeof file.tempFileURL !== 'string' || !file.tempFileURL) fail('图片链接读取失败，请重试');
-          urls[id] = file.tempFileURL;
+          if (!signed.urls[id]) fail('图片链接读取失败，请重试');
+          urls[id] = signed.urls[id];
+          expiresAt[id] = signed.expiresAt[id];
         } else if (!/non.?exist|not.?exist|not.?found|不存在/i.test(file.errMsg || '')) {
           fail('图片链接读取失败，请重试');
         }
@@ -80,7 +81,7 @@ module.exports = function createRecordPage({
     if (!Number.isSafeInteger(nextSkip)) fail('作品分页参数无效');
     return {
       ok: true, status: publicStatus(currentAccount, openid, currentAdmin),
-      records, urls, hasMore: queried.length > limit, nextSkip
+      records, urls, expiresAt, hasMore: queried.length > limit, nextSkip
     };
   };
 };

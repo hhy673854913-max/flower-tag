@@ -60,6 +60,13 @@ async function main() {
     assert.strictEqual(fx.calls.length, 1, '缓存命中不得再调用');
   });
 
+  await test('C4 私有 CDN URL 会话缓存上限为 30 分钟', async function () {
+    stubs.installClientGlobals();
+    stubs.loadApi();
+    const session = require('../../miniprogram/utils/session-cache.js');
+    assert.strictEqual(session.URL_TTL, 30 * 60 * 1000);
+  });
+
   console.log('\n[4] 页面图片事件定向 setData');
   await test('P1 index.imageState 仅更新命中项，不整表 setData', async function () {
     stubs.installClientGlobals();
@@ -138,7 +145,7 @@ async function main() {
   });
 
   console.log('\n[5] utils/image（compressThumb、checkFiles、skipToast）');
-  await test('I1 大图等比降到 1600px 长边', async function () {
+  await test('I1 大图等比降到 960px 长边', async function () {
     stubs.installClientGlobals();
     const imageUtils = stubs.loadImageUtil();
     let opts = null;
@@ -147,15 +154,15 @@ async function main() {
     const out = await imageUtils.compressThumb('file://a.jpg');
     assert.strictEqual(out, 'thumb://1');
     assert.strictEqual(opts.quality, 60);
-    assert.strictEqual(opts.compressedWidth, 1600);
-    assert.strictEqual(opts.compressedHeight, 1200);
+    assert.strictEqual(opts.compressedWidth, 960);
+    assert.strictEqual(opts.compressedHeight, 720);
   });
 
-  await test('I2 小于 1600px 只压质量不降尺寸', async function () {
+  await test('I2 小于 960px 只压质量不降尺寸', async function () {
     stubs.installClientGlobals();
     const imageUtils = stubs.loadImageUtil();
     let opts = null;
-    wx.getImageInfo = function (p) { p.success({ width: 900, height: 1200 }); };
+    wx.getImageInfo = function (p) { p.success({ width: 600, height: 900 }); };
     wx.compressImage = function (p) { opts = p; p.success({ tempFilePath: 'thumb://2' }); };
     const out = await imageUtils.compressThumb('file://b.jpg');
     assert.strictEqual(out, 'thumb://2');
@@ -252,6 +259,17 @@ async function main() {
     assert.ok(uploadSrc.indexOf('imageUtils.checkFiles') >= 0, '上传页应接入选图预检');
     assert.ok(detailSrc.indexOf('imageUtils.checkFiles') >= 0, '附加图应接入选图预检');
     assert.ok(imageSrc.indexOf('20 * 1024 * 1024') >= 0, '预检上限应与服务端 20MB 一致');
+  });
+
+  await test('K5 作品集懒加载与 v1.6.0 本地产品基线', async function () {
+    const wxml = fs.readFileSync(path.join(MP, 'pages', 'portfolio-share', 'portfolio-share.wxml'), 'utf8');
+    assert.ok(/<image[^>]*class="work-image"[^>]*lazy-load/.test(wxml), '作品集网络图片应懒加载');
+    stubs.installClientGlobals();
+    stubs.loadImageUtil();
+    const info = require('../../miniprogram/utils/app-info.js').getVersionInfo();
+    assert.strictEqual(info.version, '1.6.0');
+    assert.strictEqual(info.versionLabel, '本地构建 / 产品基线 v1.6.0');
+    assert.strictEqual(info.history[0].version, '1.6.0');
   });
 
   console.log();
@@ -385,6 +403,25 @@ async function main() {
     assert.deepStrictEqual(prepared.map(function (c) { return c.data.originalExt; }), ['png'], '只登记通过预检的图片');
     assert.strictEqual(inst.data.extrasMessage, '正在上传附加图 1 / 1', '进度按通过预检的数量计算');
     assert.ok(fx.calls.some(function (c) { return c.data.action === 'beginUploadSession' && c.data.targetRecordId === 'rec1'; }), '应为该作品创建附加图会话');
+  });
+
+  console.log('\n[10] 上传会话生命周期');
+  await test('U1 finish 后 unload/hide 不得重复关闭会话', async function () {
+    stubs.installClientGlobals();
+    const api = stubs.loadApi();
+    const flow = require('../../miniprogram/utils/upload-flow.js');
+    let closes = 0;
+    api.closeUploadSession = async function () {
+      closes += 1;
+      return { state: 'closed', jobs: [{ state: 'committed' }] };
+    };
+    const controller = new flow.Controller({ onUploadCancelled() {} }, 'primary');
+    controller.sessionId = 'session-regression';
+    assert.strictEqual(await controller.cancel('finish'), true);
+    controller.unload();
+    controller.hide();
+    await new Promise(function (resolve) { setTimeout(resolve, 180); });
+    assert.strictEqual(closes, 1, '同一会话只能关闭一次，重复关闭会使作品墙读取会话失效');
   });
 
   console.log('\n[回归结果] 客户端: 通过 ' + passed + ' / 失败 ' + failed);

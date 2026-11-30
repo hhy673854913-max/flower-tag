@@ -14,6 +14,7 @@ const cloudSdkStub = {
   database: () => srv.db,
   getWXContext: () => ({ OPENID: srv.openid }),
   getTempFileURL: async function (params) {
+    if (srv && srv.log) (srv.log.signs || (srv.log.signs = [])).push(JSON.parse(JSON.stringify(params)));
     return {
       fileList: (params.fileList || []).map(function (id) {
         return { fileID: id, status: 0, tempFileURL: 'https://signed.example/' + encodeURIComponent(id) };

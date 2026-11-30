@@ -1,7 +1,14 @@
-const PRODUCT_BASELINE = '1.5.0';
+const PRODUCT_BASELINE = '1.6.0';
 
 // Product records are not proof that every historical module exists in this checkout.
 const HISTORY = [
+  {
+    version: '1.6.0',
+    updates: [
+      '沿用云存储 CDN 私有签名链接，减少重复换链并优化缩略图加载。',
+      '作品集图片支持懒加载，降低首屏图片请求压力。'
+    ]
+  },
   {
     version: '1.5.0',
     updates: [
@@ -31,6 +38,8 @@ const HISTORY = [
 ];
 
 const DEVELOPMENT_UPDATES = [
+  '图片沿用云存储 CDN 私有签名链接，URL 会话缓存按有效期复用。',
+  '展示缩略图长边调整为 960px，作品集图片增加懒加载。',
   '新增独立作品集分享：全部作品或精选作品，支持管理与停止链接。',
   '新增作品集标题与描述编辑，原链接重新打开可读取最新文本。',
   '新增意见反馈：问题类型、反馈内容与选填手机号，提交前确认。',
@@ -68,7 +77,7 @@ function getVersionInfo() {
     version,
     envVersion,
     isLocal,
-    versionLabel: isLocal ? '本地构建 / 产品基线 v1.5.0' : `v${version}`,
+    versionLabel: isLocal ? `本地构建 / 产品基线 v${PRODUCT_BASELINE}` : `v${version}`,
     updates: known ? known.updates.slice() : ['该版本暂无已记录的更新内容'],
     developmentUpdates: isLocal || envVersion === 'develop' || envVersion === 'trial'
       ? DEVELOPMENT_UPDATES.slice() : [],

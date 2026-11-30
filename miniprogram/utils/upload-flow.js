@@ -142,6 +142,8 @@ class Controller {
     return api.abandonUploadJob(this.sessionId, jobId);
   }
   async cancel(reason = 'cancel') {
+    // finish 后页面还会依次触发 hide/unload；共享关闭结果，避免重复关闭使新页面读取失效。
+    if (this._closePromise) return this._closePromise;
     this.cancelled = true;
     this.handoff = false;
     this.tasks.forEach(task => { try { if (task.abort) task.abort(); } catch (_) { } });
@@ -150,12 +152,21 @@ class Controller {
     controllers.delete(this);
     if (this.page && typeof this.page.onUploadCancelled === 'function') this.page.onUploadCancelled(this);
     if (!this.sessionId) { flush(); return false; }
-    try {
-      const result = await api.closeUploadSession(this.sessionId, reason);
-      if (result.jobs.some(j => j.state === 'committed')) dirty();
-      if (result.state === 'closed') remove(this.requestId);
-      return true;
-    } catch (_) { return false; }
+    let fullyClosed = false;
+    const operation = (async () => {
+      try {
+        const result = await api.closeUploadSession(this.sessionId, reason);
+        if (result.jobs.some(j => j.state === 'committed')) dirty();
+        fullyClosed = result.state === 'closed';
+        if (fullyClosed) remove(this.requestId);
+        return true;
+      } catch (_) { return false; }
+    })();
+    this._closePromise = operation;
+    const closed = await operation;
+    // 失败或服务端仍未完全关闭时保留重试能力；成功关闭后保持幂等。
+    if (!closed || !fullyClosed) this._closePromise = null;
+    return closed;
   }
   hide() {
     this.visible = false;

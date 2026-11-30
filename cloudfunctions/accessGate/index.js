@@ -1,7 +1,9 @@
 const cloud = require('wx-server-sdk');
 const crypto = require('crypto');
+const createImageUrls = require('./image-urls');
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+const imageUrls = createImageUrls(cloud);
 const db = cloud.database();
 const accounts = db.collection('accessAccounts');
 const works = db.collection('records');
@@ -397,7 +399,7 @@ exports.main = async (event = {}) => {
       if (!usable(account, await isAdmin(owner(record))) || record.deleting) fail('作品分享已失效');
       // 返回展示白名单，避免把作者 openid、校验码和分享管理字段发给访客。
       const files = recordFiles(record);
-      const urls = await cloud.getTempFileURL({ fileList: files });
+      const signed = await imageUrls.sign(files);
       const current = (await works.where({ _id: record._id, shareToken: event.token, isPublic: true }).limit(1).get()).data[0];
       if (!current || current.deleting || owner(current) !== owner(record)
         || JSON.stringify(recordFiles(current).sort()) !== JSON.stringify(files.slice().sort())
@@ -405,7 +407,7 @@ exports.main = async (event = {}) => {
       return { ok: true, name: account && account.name || '花艺师',
         record: Object.assign(pickTags(current), { _id: current._id, fileID: current.fileID,
           thumbFileID: current.thumbFileID, extraFiles: current.extraFiles || [] }),
-        urls: urls.fileList.reduce((map, file) => { if (file.status === 0) map[file.fileID] = file.tempFileURL; return map; }, {}) };
+        urls: signed.urls, expiresAt: signed.expiresAt };
     }
 
     const account = await getAccount(openid);
@@ -439,7 +441,7 @@ exports.main = async (event = {}) => {
       if (!Array.isArray(event.fileIDs) || event.fileIDs.length > 50
         || event.fileIDs.some(id => typeof id !== 'string' || !id.startsWith('cloud://') || id.length > 1024)) fail('图片参数无效');
       const ids = [...new Set(event.fileIDs)];
-      if (!ids.length) return { ok: true, urls: {} };
+      if (!ids.length) return { ok: true, urls: {}, expiresAt: {} };
       const wanted = new Set(ids);
       // 客户端可提示文件所在的记录 ID，省去按 _id 升序的全表扫描；
       // 提示只是加速定位，归属仍以服务端 ownedWhere 查询与覆盖校验为准，不完整则回退扫描。
@@ -457,15 +459,13 @@ exports.main = async (event = {}) => {
       }
       const matches = candidates.length ? candidates : await scanOwnedForFiles(openid, wanted, ids);
       if (ids.some(id => !matches.some(r => recordFiles(r).includes(id)))) fail('图片不存在或无权访问');
-      const signed = await cloud.getTempFileURL({ fileList: ids });
+      const signed = await imageUrls.sign(ids);
       if (!usable(await getAccount(openid), await isAdmin(openid))) fail('账号权限已变化');
       // 提交与换链之间作品可能刚被删除；缺失按数据变化处理，而不是服务不可用。
       const current = (await Promise.all(matches.map(r => works.doc(r._id).get().then(res => res.data, () => null))))
         .filter(Boolean);
       if (ids.some(id => !current.some(r => !r.deleting && recordFiles(r).includes(id)))) fail('图片已变化，请刷新');
-      const urls = {};
-      for (const f of signed.fileList || []) if (wanted.has(f.fileID) && f.status === 0) urls[f.fileID] = f.tempFileURL;
-      return { ok: true, urls };
+      return { ok: true, urls: signed.urls, expiresAt: signed.expiresAt };
     }
     if (action === 'updateRecord' || action === 'shareRecord') {
       const tags = event.tags !== undefined

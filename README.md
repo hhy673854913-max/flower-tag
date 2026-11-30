@@ -2,7 +2,7 @@
 
 面向花艺师的微信作品图库：上传作品照片，经内容安全检测和视觉模型分析生成六维标签，人工确认后入库，再按标签检索并分享作品。
 
-> 本文以 2026-11-23 的本地代码为准。代码实现、云端部署、真机验收和正式发布是四种不同状态，不能相互替代。
+> 本文以 2026-11-27 的本地代码为准。代码实现、云端部署、真机验收和正式发布是四种不同状态，不能相互替代。
 
 ## 1. 当前能力
 
@@ -34,7 +34,7 @@ flower-tag/
 │   │   └── app-info.js             # 版本基线与更新记录
 │   └── pages/                      # 12 个页面
 ├── cloudfunctions/
-│   ├── accessGate/                 # 账号、作品、分享、反馈、上传台账与回收
+│   ├── accessGate/                 # 业务鉴权、CDN 图片签发、上传台账与回收
 │   ├── imgSecCheck/                # 图片校验、审核与摘要绑定
 │   ├── analyzeImage/               # Qwen／Kimi 视觉分析与标签归一化
 │   └── adminMaintenance/           # 管理员分批运维清理
@@ -88,6 +88,7 @@ flower-tag/
 ### 4.2 存储与回收
 
 - 按 `cloud-storage.rules.json` 配置自定义存储规则：客户端不可直接读，只能写本人登记的暂存路径；正式 `sealedFiles/` 由服务端写入。
+- 图片沿用环境已有的云存储 CDN 域名，由 `accessGate/image-urls.js` 统一签发一小时临时 URL 并返回逐文件过期时间；不得为了直链加速开放公共读或自行替换签名主机。
 - `reapUploadJobs` 使用 `0 */10 * * * * *`；平台 Timer 的 `CustomArgument` 必须与 `accessGate.UPLOAD_GC_TOKEN` 一致。
 - 重新部署或重建触发器后，复核定时器、令牌绑定和原环境变量；不要在日志中打印秘密。
 - 索引必须按真实查询核对，尤其是本人作品双排序、作品集 `_id` 扫描、上传台账查询和 `analyzeImage` 的任务查找。具体联动见[修改影响范围清单](./修改影响范围清单.md)。
@@ -100,7 +101,7 @@ node scripts/regression/client.test.js
 node scripts/notice-simulation.js
 ```
 
-E2E 使用 `scripts/e2e/run.js`，需要微信开发者工具开放自动化端口；`scripts/e2e/deploy-smoke.js` 在部署后真实调用一次 `accessGate` 的只读 `status` 做冒烟。运行方式见[最新验收报告](./reports/安全性能与交互优化验收报告-20261121.md)。`scripts/cloudbase-mcp.js` 是在终端调用云开发 MCP 工具的客户端，不属于回归脚本。本地模拟、模拟器、真实云端、真机和正式发布应分别记录，不把单项通过写成全量验收。
+E2E 使用 `scripts/e2e/run.js`，需要微信开发者工具开放自动化端口；`scripts/e2e/deploy-smoke.js` 在部署后真实调用一次 `accessGate` 的只读 `status` 做冒烟。运行方式见[最新验收报告](./reports/云存储CDN图片优化验收报告-20261127.md)。`scripts/cloudbase-mcp.js` 是在终端调用云开发 MCP 工具的客户端，不属于回归脚本。本地模拟、模拟器、真实云端、真机和正式发布应分别记录，不把单项通过写成全量验收。
 
 ## 6. 文档分工
 

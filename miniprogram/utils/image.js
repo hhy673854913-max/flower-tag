@@ -1,6 +1,6 @@
 // 缩略图用于列表/详情展示与 AI 分析：超过 MAX_SIDE 先等比降尺寸再压缩，
 // 避免只压质量不降分辨率导致的大文件慢上传。任何失败都回退原图路径。
-const MAX_SIDE = 1600;
+const MAX_SIDE = 960;
 const QUALITY = 60;
 
 function getImageInfo(src) {

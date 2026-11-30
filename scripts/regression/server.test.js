@@ -41,6 +41,10 @@ async function main() {
     assert.ok(recordQueries.some(q => !q.scan), '应执行提示查询');
     assert.ok(!recordQueries.some(q => q.scan), '提示命中时不得全表扫描');
     assert.strictEqual(Object.keys(result.urls).length, 2, '只返回请求过的文件');
+    assert.strictEqual(f.log.signs.length, 1, '两个文件应合并为一次签发');
+    assert.strictEqual(f.log.signs[0].maxAge, 3600, 'CDN 临时链接应显式签发一小时');
+    assert.ok(result.expiresAt[r0.thumbFileID] > Date.now(), '应返回逐文件过期时间');
+    assert.ok(result.expiresAt[r1.thumbFileID] > Date.now(), '每个成功 URL 都应有过期时间');
   });
 
   await test('T2 无提示：回退全表扫描仍可返回（兼容旧客户端）', async function () {
@@ -94,6 +98,22 @@ async function main() {
     assert.ok(String(result.error).indexOf('不存在或无权访问') >= 0);
   });
 
+  await test('T6 签名参数中的 q-sign-time 决定逐文件过期时间', async function () {
+    const createImageUrls = require('../../cloudfunctions/accessGate/image-urls.js');
+    const id = 'cloud://env.appid/userFiles/x/works/a.jpg';
+    const end = Math.floor(Date.now() / 1000) + 1800;
+    let params = null;
+    const cloud = { getTempFileURL: async function (input) {
+      params = input;
+      return { fileList: [{ fileID: id, status: 0,
+        tempFileURL: 'https://cdn.example/a.jpg?q-sign-time=100%3B' + end }] };
+    } };
+    const signed = await createImageUrls(cloud).sign([id]);
+    assert.strictEqual(params.maxAge, 3600);
+    assert.strictEqual(signed.urls[id].indexOf('https://cdn.example/'), 0, '不得改写 CDN 签名主机');
+    assert.strictEqual(signed.expiresAt[id], end * 1000);
+  });
+
   console.log('\n[2] accessGate 冒烟');
   await test('S1 status 正常返回', async function () {
     stubs.newServerFixture({ recordCount: 2 });
@@ -111,6 +131,8 @@ async function main() {
     assert.strictEqual(result.records.length, 6);
     assert.strictEqual(result.nextSkip, 6);
     assert.ok(Object.keys(result.urls).length >= 6);
+    assert.strictEqual(Object.keys(result.expiresAt).length, Object.keys(result.urls).length);
+    assert.ok(f.log.signs.every(call => call.maxAge === 3600));
     assert.strictEqual(result.hasMore, false);
   });
 

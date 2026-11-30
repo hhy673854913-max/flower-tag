@@ -1,4 +1,5 @@
 const crypto = require('crypto');
+const createImageUrls = require('./image-urls');
 
 const PAGE_SIZE = 20;
 const QUERY_SIZE = 100;
@@ -156,10 +157,8 @@ module.exports = function portfolioService({ db, cloud, userWrite, getAccount, i
   async function urlsFor(ids) {
     const urls = {};
     for (let i = 0; i < ids.length; i += 50) {
-      const result = await cloud.getTempFileURL({ fileList: ids.slice(i, i + 50) });
-      (result.fileList || []).forEach(file => {
-        if (file.status === 0 && ids.includes(file.fileID)) urls[file.fileID] = file.tempFileURL;
-      });
+      const signed = await createImageUrls(cloud).sign(ids.slice(i, i + 50));
+      Object.assign(urls, signed.urls);
     }
     return urls;
   }

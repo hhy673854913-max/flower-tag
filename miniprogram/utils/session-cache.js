@@ -1,6 +1,6 @@
 // Private data lives only in this module, never in wx storage.
 const DATA_TTL = 10 * 60 * 1000;
-const URL_TTL = 8 * 60 * 1000;
+const URL_TTL = 30 * 60 * 1000;
 let entryGeneration = 0, identityGeneration = 0, mutationGeneration = 0, verificationGeneration = 0;
 let identityKey = '', observedDirty, observedEnv, observedAccess;
 const values = new Map(), pending = new Map();
