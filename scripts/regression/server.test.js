@@ -320,6 +320,28 @@ async function main() {
     assert.ok(confirmSrc.indexOf("'original'") >= 0, '确认页应以 original 阶段审核原图');
   });
 
+  await test('R12 原图审核副本：≤1MB 小图直接送审，超规格大图回退 Jimp 重编码', async function () {
+    const Jimp = require('jimp');
+    const { f, isc, job } = await setupUpload();
+    stageFiles(f, job, false);
+    await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    // 小图（miniJpeg 2x2，远小于 1MB）：直接送审，originalHash 绑定原始字节。
+    f.files[job.fileID] = stubs.miniJpeg();
+    const small = await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    assert.strictEqual(small.ok, true, '小图直接送审应通过: ' + small.error);
+    assert.strictEqual(jobRow(f, job.jobId).audit.originalHash, sha256(f.files[job.fileID]), '小图 originalHash 绑定原始字节');
+
+    // 超规格大图（1800x1800，超过最长边 1600）：回退 Jimp 缩放重编码后送审。
+    const { f: f2, isc: isc2, job: job2 } = await setupUpload();
+    stageFiles(f2, job2, false);
+    await isc2.main({ fileID: job2.thumbFileID, jobId: job2.jobId, phase: 'thumb' });
+    const big = await new Jimp(1800, 1800, 0xff0000ff).quality(95).getBufferAsync(Jimp.MIME_JPEG);
+    f2.files[job2.fileID] = big;
+    const res = await isc2.main({ fileID: job2.fileID, jobId: job2.jobId, phase: 'original' });
+    assert.strictEqual(res.ok, true, '超规格大图应回退 Jimp 重编码后送审: ' + res.error);
+    assert.strictEqual(jobRow(f2, job2.jobId).audit.originalHash, sha256(big), 'originalHash 仍绑定实际上传字节');
+  });
+
   console.log('\n[回归结果] 服务端: 通过 ' + passed + ' / 失败 ' + failed);
   if (failed) {
     failures.forEach(function (item) {

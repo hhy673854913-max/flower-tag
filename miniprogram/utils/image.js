@@ -35,6 +35,43 @@ function compressThumb(src) {
   }).catch(() => src);
 }
 
+// 保存时上传的归档原图压到 ≤1MB、最长边 ≤1600：与 imgSecCheck 审核副本同规格，
+// 使审核可直接复用不再 Jimp 重编码，同时减小上传与归档 IO。失败回退原路径。
+const ORIGINAL_MAX_SIDE = 1600;
+const ORIGINAL_QUALITY = 75;
+const ORIGINAL_MAX_BYTES = 1024 * 1024;
+
+/** 生成归档/审核共用原图（≤1MB、最长边1600）；失败时返回原路径，由服务端按实际字节校验。 */
+function compressOriginal(src) {
+  return getImageInfo(src).then(info => {
+    const options = { src, quality: ORIGINAL_QUALITY };
+    if (info && Math.max(info.width, info.height) > ORIGINAL_MAX_SIDE) {
+      const scale = ORIGINAL_MAX_SIDE / Math.max(info.width, info.height);
+      options.compressedWidth = Math.round(info.width * scale);
+      options.compressedHeight = Math.round(info.height * scale);
+    }
+    return compress(options).then(path => {
+      if (!path) return src;
+      // 仍超 1MB 时按步进降质量重压，尽量压到审核可直接复用的体积。
+      return fileSize(path).then(size => {
+        if (size > 0 && size <= ORIGINAL_MAX_BYTES) return path;
+        return compress({ src, quality: 60, compressedWidth: options.compressedWidth, compressedHeight: options.compressedHeight })
+          .then(p2 => p2 || path);
+      });
+    });
+  }).catch(() => src);
+}
+
+function fileSize(path) {
+  return new Promise(resolve => {
+    wx.getFileInfo({
+      filePath: path,
+      success: res => resolve(res && typeof res.size === 'number' ? res.size : 0),
+      fail: () => resolve(0)
+    });
+  });
+}
+
 // 与服务端 imgSecCheck 的硬性限制保持一致，只用于选图时提前提示、避免无效上传；
 // 服务端仍按实际字节独立校验，这里的判断不能替代它。
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
@@ -72,4 +109,4 @@ function skipToast(skipped) {
   return { title: prefix + reasons.join('，且'), icon: 'none' };
 }
 
-module.exports = { compressThumb, checkFiles, skipToast };
+module.exports = { compressThumb, compressOriginal, checkFiles, skipToast };

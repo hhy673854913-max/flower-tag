@@ -1,6 +1,7 @@
 const api = require('../../utils/api');
 const flow = require('../../utils/upload-flow');
 const onboarding = require('../../utils/onboarding');
+const imageUtils = require('../../utils/image');
 const { DIMENSIONS, FLOWER_ROLES, normalizeTags } = require('../../utils/tagdict');
 
 Page({
@@ -212,7 +213,11 @@ Page({
       // 1. 保存时才上传原图（上传页只传了缩略图）；原图缺失（如重试）时按登记路径重新上传。
       if (!it.fileID) {
         this.setSaveStage('uploading', 0);
-        it.fileID = await api.uploadWorkImage(it.tempPath,
+        // 归档原图压到 ≤1MB/最长边1600：与审核副本同规格，审核不再 Jimp 重编码，上传与归档 IO 同步减小。
+        const originalPath = await imageUtils.compressOriginal(it.tempPath);
+        await this._flow.checkpoint();
+        if (!this._alive || !this._flow.alive()) return false;
+        it.fileID = await api.uploadWorkImage(originalPath,
           progress => { if (this._alive && this._flow.alive() && this.data.items[i] === it) this.setSaveStage('uploading', progress); },
           { job: it.job, controller: this._flow });
         await this._flow.checkpoint();

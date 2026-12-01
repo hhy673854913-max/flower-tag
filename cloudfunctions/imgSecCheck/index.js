@@ -112,9 +112,16 @@ exports.main = async (event = {}) => {
       const info = sizeOf(buffer);
       if (!['jpg', 'png'].includes(info.type)) throw new Error('仅支持 JPG、PNG 图片');
       if (!info.width || !info.height || info.width * info.height > 20000000) throw new Error('图片像素过大，请使用省流模式重试');
-      const image = await Jimp.read(buffer);
-      if (Math.max(image.bitmap.width, image.bitmap.height) > 1600) image.scaleToFit(1600, 1600);
-      const media = await image.quality(75).getBufferAsync(Jimp.MIME_JPEG);
+      // 客户端归档原图已压到 ≤1MB/最长边1600（与审核副本同规格），直接送审跳过 Jimp 重编码；
+      // 仅对超出规格的旧路径/附加图回退 Jimp 生成审核副本。
+      let media = buffer;
+      const needsRecode = info.type !== 'jpg' || buffer.length > 1024 * 1024
+        || Math.max(info.width, info.height) > 1600;
+      if (needsRecode) {
+        const image = await Jimp.read(buffer);
+        if (Math.max(image.bitmap.width, image.bitmap.height) > 1600) image.scaleToFit(1600, 1600);
+        media = await image.quality(75).getBufferAsync(Jimp.MIME_JPEG);
+      }
       if (!media.length || media.length > 1024 * 1024) throw new Error('审核副本过大，请使用省流模式重试');
       const result = await cloud.openapi.security.imgSecCheck({ media: { contentType: 'image/jpeg', value: media } });
       if (!result || Number(result.errCode) !== 0) {

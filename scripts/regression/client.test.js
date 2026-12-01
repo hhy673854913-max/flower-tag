@@ -281,6 +281,7 @@ async function main() {
 
   await test('K7 延迟原图：确认页保存时传原图并以 original 阶段审核', function () {
     const confirmSrc = fs.readFileSync(path.join(MP, 'pages', 'confirm', 'confirm.js'), 'utf8');
+    assert.ok(confirmSrc.indexOf('imageUtils.compressOriginal(') >= 0, '确认页保存时应先把原图压到 ≤1MB/1600 再上传');
     assert.ok(confirmSrc.indexOf('api.uploadWorkImage(') >= 0, '确认页保存时应调 uploadWorkImage 传原图');
     assert.ok(confirmSrc.indexOf("imgSecCheck(it.fileID, { jobId: it.jobId }, 'original')") >= 0, '确认页应以 original 阶段审核原图');
     assert.ok(confirmSrc.indexOf('api.commitUploadRecord(') >= 0, '确认页应在审核后提交归档');
