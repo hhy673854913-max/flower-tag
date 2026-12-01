@@ -34,11 +34,11 @@ function normColor(v) {
 // 色系：作品整体归属，单选，兜底「混合颜色」
 const COLOR_SCHEMES = ['红色系', '粉色系', '橙色系', '黄色系', '绿色系', '紫色系', '蓝色系', '白色系', '香槟色系', '复古色系', '混合颜色'];
 
-const CATEGORIES = ['婚车', '花束', '开业花篮', '手提花篮', '手捧花', '桌花/瓶插花', '花盒', '其他'];
+const CATEGORIES = ['婚车', '花束', '开业花篮', '手提花篮', '手捧花', '桌花/瓶插花', '花盒', '香烟', '有钱花人民币', '奶茶', '水果', '其他'];
 
 const STYLES = ['清新', '韩式', '欧式古典', '自然风', 'ins风', '中式', '复古', '森系', '现代简约', '其他'];
 
-const OCCASIONS = ['日常花礼', '生日', '表白/纪念日', '婚礼', '开业', '探望', '丧葬/祭奠', '节日', '家居装饰', '商务', '其他'];
+const OCCASIONS = ['日常花礼', '生日', '表白/纪念日', '婚礼', '订婚', '开业', '探望', '丧葬/祭奠', '节日', '家居装饰', '商务', '其他'];
 
 // 常见花材（供确认页快速点选；AI 可输出词库之外的花材名，保存时自动入库）
 const COMMON_FLOWERS = [
@@ -85,6 +85,11 @@ function normalizeTags(raw) {
     .filter((v, i, a) => a.indexOf(v) === i)
     .slice(0, 3);
 
+  // 作品说明：可选字段，trim 后按码点截断到 300 字，非字符串一律视为未填写
+  const description = typeof raw.description === 'string'
+    ? [...String(raw.description).trim()].slice(0, 300).join('')
+    : '';
+
   return {
     colors,
     colorScheme: pick(raw.colorScheme, COLOR_SCHEMES, '混合颜色'),
@@ -94,6 +99,7 @@ function normalizeTags(raw) {
     category: pick(raw.category, CATEGORIES, '其他'),
     style: pick(raw.style, STYLES, '其他'),
     occasion: pickMulti(raw.occasion, OCCASIONS),
+    description,
     confidence: (raw.confidence && typeof raw.confidence === 'object') ? raw.confidence : {}
   };
 }

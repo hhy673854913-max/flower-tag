@@ -36,7 +36,9 @@
   "condition": {},
   "srcMiniprogramRoot": "miniprogram/",
   "packOptions": {
-    "ignore": [],
+    "ignore": [
+      { "type": "folder", "value": ".mimosa" }
+    ],
     "include": []
   },
   "editorSetting": {

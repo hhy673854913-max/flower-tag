@@ -3,6 +3,55 @@
   gap: 12rpx;
   margin-bottom: 20rpx;
 }
+/* 搜索栏：独立于筛选条件区，置顶展示 */
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  margin-bottom: 16rpx;
+}
+.search-box {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  background: #fff;
+  border: 2rpx solid #d9e2da;
+  border-radius: 36rpx;
+  padding: 0 24rpx;
+  height: 72rpx;
+}
+.search-input {
+  flex: 1;
+  font-size: 26rpx;
+  color: #2b332c;
+}
+.search-placeholder {
+  color: #9aa39a;
+}
+.search-clear {
+  color: #9aa39a;
+  font-size: 28rpx;
+  padding: 8rpx 0 8rpx 16rpx;
+}
+.search-go {
+  margin: 0;
+  padding: 0 28rpx;
+  height: 72rpx;
+  line-height: 72rpx;
+  font-size: 26rpx;
+  border-radius: 36rpx;
+  background: #2e7d4f;
+  color: #fff;
+}
+.search-go[disabled] {
+  background: #b9c6bc;
+  color: #fff;
+}
+.search-tip {
+  font-size: 22rpx;
+  color: #b26a00;
+  margin: -4rpx 0 12rpx;
+}
 .role-tab {
   padding: 8rpx 24rpx;
   border-radius: 28rpx;
@@ -51,7 +100,8 @@
 /* 外层随内容增长，沿用全局 page-tab 的导航与安全区间距。 */
 .filter-heading { display: flex; justify-content: space-between; align-items: center; }
 .filter-title { font-size: 30rpx; font-weight: 600; }
-.fold-toggle { margin: 0; padding: 10rpx 20rpx; font-size: 26rpx; line-height: 1.6; color: #2d6543; background: #eef6f0; border-radius: 12rpx; }
+.fold-toggle { margin: 0; padding: 10rpx 20rpx; font-size: 26rpx; line-height: 1.6; color: #2d6543; background: #eef6f0; border-radius: 12rpx; display: flex; align-items: center; }
+.fold-icon { font-size: 22rpx; margin-right: 8rpx; }
 button::after { border: none; }
 .fold-toggle[disabled] { color: #8b988b; }
 .filter-summary { font-size: 24rpx; line-height: 1.7; color: #6b736b; margin-top: 14rpx; word-break: break-all; }

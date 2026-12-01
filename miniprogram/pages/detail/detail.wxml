@@ -64,6 +64,19 @@
     <view class="none-flower" wx:if="{{!record[role.key] || !record[role.key].length}}">无</view>
   </view>
 
+  <!-- 说明：本人可编辑，访客只读；空说明在展示态不显示 -->
+  <block wx:if="{{editing || record.description}}">
+    <view class="section-title">
+      说明
+      <text wx:if="{{editing}}" class="desc-regen {{descBusy ? 'busy' : ''}}" bindtap="regenerateDescription">{{descBusy ? '生成中…' : '↻ 重新生成'}}</text>
+    </view>
+    <view class="desc-block">
+      <textarea wx:if="{{editing}}" class="desc-input" value="{{record.description}}" placeholder="补充作品说明，如花材替换、适用场景" maxlength="-1" bindinput="onDescInput" />
+      <view class="desc-count" wx:if="{{editing}}">{{descLen}}/300</view>
+      <view class="desc-text" wx:if="{{!editing}}">{{record.description}}</view>
+    </view>
+  </block>
+
   <view class="action-row" wx:if="{{canManage && !editing && !extrasBusy}}">
     <view class="btn-ghost act" bindtap="toggleEdit">编辑标签</view>
     <view class="btn-danger act" bindtap="remove">删除</view>

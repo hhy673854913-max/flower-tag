@@ -17,9 +17,25 @@
   </view>
 
   <block wx:if="{{!error && records.length}}">
+    <!-- 搜索栏：独立于筛选条件区，不随筛选折叠隐藏，多选锁定不影响关键字 -->
+    <view class="search-bar">
+      <view class="search-box">
+        <input class="search-input" value="{{searchQuery}}" bindinput="onSearchInput" confirm-type="search"
+          bindconfirm="runSearch" placeholder="搜索作品：花材、风格、说明…" placeholder-class="search-placeholder"
+          disabled="{{!canBrowse || checking || sharing}}" maxlength="100" />
+        <view wx:if="{{searchQuery}}" class="search-clear" bindtap="clearSearch">✕</view>
+      </view>
+      <button class="search-go" bindtap="runSearch" disabled="{{!canBrowse || checking || sharing || searching}}"
+        loading="{{searching}}">{{searching ? '搜索中' : '搜索'}}</button>
+    </view>
+    <view wx:if="{{searchTip}}" class="search-tip">{{searchTip}}</view>
+
     <view class="filter-heading">
       <view class="filter-title">筛选条件</view>
-      <button class="fold-toggle" disabled="{{selecting || sharing}}" bindtap="toggleFilters">{{selecting ? '已锁定' : (filtersCollapsed ? '展开' : '收起')}}</button>
+      <button class="fold-toggle" disabled="{{selecting || sharing}}" bindtap="toggleFilters">
+        <text class="fold-icon">{{filtersCollapsed ? '▸' : '▾'}}</text>
+        {{selecting ? '条件已锁定' : (filtersCollapsed ? '展开标签筛选' : '收起标签筛选')}}
+      </button>
     </view>
     <view class="filter-summary">{{filterSummary}}</view>
     <view wx:if="{{!filtersCollapsed && !selecting}}">
@@ -85,7 +101,7 @@
         <view class="cell-tags">{{item.desc}}</view>
       </view>
     </view>
-    <view class="none-tip" wx:if="{{hasFilter && !results.length}}">没有符合条件的作品，换个组合试试</view>
+    <view class="none-tip" wx:if="{{hasFilter && !results.length}}">{{searchMode ? '没有匹配的搜索结果，换个关键字或调整筛选' : '没有符合条件的作品，换个组合试试'}}</view>
     <button wx:if="{{hasMoreResults}}" class="filter-action secondary load-more" bindtap="loadMoreResults">加载更多（已展示 {{results.length}} / {{matchedCount}}）</button>
     <view wx:elif="{{results.length}}" class="list-end">已展示全部 {{matchedCount}} 件作品</view>
     <view class="selection-area" wx:if="{{matchedCount && canShare}}">

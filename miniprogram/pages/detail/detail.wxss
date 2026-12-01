@@ -53,6 +53,52 @@
   font-size: 24rpx;
   color: #b9c0b9;
 }
+/* 说明区块：编辑态多行输入，展示态纯文本 */
+.desc-block {
+  background: #f6f8f6;
+  border-radius: 16rpx;
+  padding: 20rpx 24rpx;
+}
+.desc-input {
+  width: 100%;
+  min-height: 140rpx;
+  font-size: 26rpx;
+  color: #3b443b;
+  box-sizing: border-box;
+}
+.desc-count {
+  text-align: right;
+  font-size: 22rpx;
+  color: #b9c0b9;
+  margin-top: 8rpx;
+}
+.desc-regen {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40rpx;
+  line-height: 40rpx;
+  font-size: 22rpx;
+  color: #2d6543;
+  font-weight: 400;
+  margin-left: 16rpx;
+  padding: 0 16rpx;
+  background: #eef6f0;
+  border-radius: 20rpx;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+.desc-regen.busy {
+  color: #ffffff;
+  background: #2d6543;
+}
+.desc-text {
+  font-size: 26rpx;
+  color: #3b443b;
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .action-row {
   display: flex;
   gap: 24rpx;

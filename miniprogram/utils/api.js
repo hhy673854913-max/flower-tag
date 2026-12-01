@@ -4,7 +4,7 @@ const mutations = new Set([
   'redeem', 'updateName', 'revoke', 'cleanup', 'shareRecord', 'createPortfolioShare',
   'stopPortfolioShare', 'updatePortfolioMetadata', 'saveRecord', 'updateRecord', 'removeRecord',
   'commitUploadRecord', 'commitExtraUploads', 'addFlowerTag', 'removeTag',
-  'abandonUploadJob', 'closeUploadSession', 'closeOwnUploadSessions'
+  'abandonUploadJob', 'closeUploadSession', 'closeOwnUploadSessions', 'batchRemoveRecords'
 ]);
 const publicReads = new Set(['readShared', 'readPortfolioShare', 'readPortfolioRecord', 'submitFeedback']);
 let firstPageInFlight = null;
@@ -173,7 +173,11 @@ async function readUploadSession(sessionId) { return accessGate('readUploadSessi
 async function abandonUploadJob(sessionId, jobId) { return accessGate('abandonUploadJob', { sessionId, jobId }); }
 async function closeUploadSession(sessionId, reason) { return accessGate('closeUploadSession', { sessionId, reason }); }
 async function closeOwnUploadSessions(cursor) { return accessGate('closeOwnUploadSessions', { cursor }); }
-async function commitUploadRecord(sessionId, jobId, tags) { return accessGate('commitUploadRecord', { sessionId, jobId, tags }); }
+async function commitUploadRecord(sessionId, jobId, tags, extraJobIds) {
+  const data = { sessionId, jobId, tags };
+  if (Array.isArray(extraJobIds) && extraJobIds.length) data.extraJobIds = extraJobIds;
+  return accessGate('commitUploadRecord', data);
+}
 async function commitExtraUploads(sessionId, jobIds) { return accessGate('commitExtraUploads', { sessionId, jobIds }); }
 async function deleteCloudFiles(fileIDs) {
   const ids = [...new Set((fileIDs || []).filter(Boolean))];
@@ -251,6 +255,15 @@ async function analyzeImage(fileID) {
   try { return (await wx.cloud.callFunction({ name: 'analyzeImage', data: { fileID } })).result; }
   catch (error) { return { ok: false, error: error.errMsg || '分析服务暂不可用' }; }
 }
+/** 依据标签重新生成作品说明；styleIndex 循环使用不同风格 */
+async function regenerateDescription(tags, styleIndex) {
+  try {
+    return (await wx.cloud.callFunction({
+      name: 'analyzeImage',
+      data: { regenerateDescription: true, tags, styleIndex }
+    })).result;
+  } catch (error) { return { ok: false, error: error.errMsg || '说明生成服务暂不可用' }; }
+}
 async function imgSecCheck(fileID, job, phase) {
   try {
     const data = { fileID, jobId: job && job.jobId };
@@ -265,6 +278,8 @@ async function getRecord(id) { return (await ownRead('getRecord', { id })).recor
 async function updateRecordTags(id, tags) { return accessGate('updateRecord', { id, tags }); }
 async function updateRecordExtras(id, extraFiles) { return accessGate('updateRecord', { id, extraFiles }); }
 async function removeRecord(id) { return accessGate('removeRecord', { id }); }
+async function batchRemoveRecords(ids) { return accessGate('batchRemoveRecords', { ids }); }
+async function searchRecords(query, limit) { return ownRead('searchRecords', { query, limit }); }
 async function countRecords() {
   // Cold entry: use the combined page's identity, not an extra status request.
   const flight = firstPageInFlight;
@@ -337,7 +352,7 @@ module.exports = {
   revokeFlorist, cleanupFlorist, shareRecord, readSharedRecord,
   submitFeedback,
   createPortfolioShare, listPortfolioShares, stopPortfolioShare, updatePortfolioMetadata, readPortfolioShare, readPortfolioRecord,
-  uploadWorkImage, uploadThumbImage, deleteCloudFiles, getTempUrls, analyzeImage, imgSecCheck,
-  addRecord, getRecord, updateRecordTags, updateRecordExtras, removeRecord,
+  uploadWorkImage, uploadThumbImage, deleteCloudFiles, getTempUrls, analyzeImage, regenerateDescription, imgSecCheck,
+  addRecord, getRecord, updateRecordTags, updateRecordExtras, removeRecord, batchRemoveRecords, searchRecords,
   countRecords, listRecords, fetchAllRecords, bumpTagUsage, listTags, addFlowerTag, removeTag
 };

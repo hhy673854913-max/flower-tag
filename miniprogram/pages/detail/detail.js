@@ -26,7 +26,9 @@ Page({
     loading: false,
     extrasBusy: false,
     extrasUnknown: false,
-    extrasMessage: ''
+    extrasMessage: '',
+    descLen: 0,  // 说明字数（按码点计，与云端校验口径一致）
+    descBusy: false  // 正在重新生成说明
   },
 
   async onLoad(query) {
@@ -133,6 +135,7 @@ Page({
         extraUrls: extraIDs.map(id => map[id] || ''),
         imageErrors: allIDs.map(id => !map[id]),
         dimView: this.buildDimView(record),
+        descLen: [...(record.description || '')].length,
         loadError: ''
       });
       if (canManage && record.isPublic && record.shareToken) wx.showShareMenu({ menus: ['shareAppMessage'] });
@@ -320,6 +323,41 @@ Page({
     this.setData({ editing: !this.data.editing });
   },
 
+  /** 说明编辑：按码点截断到 300，与云端 tag-validation 口径一致 */
+  onDescInput(e) {
+    if (!this.data.canManage || !this.data.editing) return;
+    const value = e.detail.value || '';
+    const chars = [...value];
+    const desc = chars.length > 300 ? chars.slice(0, 300).join('') : value;
+    this.setData({ 'record.description': desc, descLen: Math.min(chars.length, 300) });
+  },
+
+  /** 重新生成说明：按标签调用 AI，styleIndex 循环使用不同风格 */
+  async regenerateDescription() {
+    if (!this.data.canManage || !this.data.editing || this.data.descBusy) return;
+    const r = this.data.record;
+    this._descStyleIndex = ((this._descStyleIndex || 0) + 1) % 4;
+    this.setData({ descBusy: true });
+    wx.showToast({ title: '正在生成说明…', icon: 'none' });
+    try {
+      const res = await api.regenerateDescription({
+        colors: r.colors, colorScheme: r.colorScheme,
+        flowersMain: r.flowersMain, flowersSub: r.flowersSub, flowersLeaf: r.flowersLeaf,
+        category: r.category, style: r.style, occasion: r.occasion
+      }, this._descStyleIndex);
+      if (!this._alive) return;
+      if (!res || !res.ok) {
+        wx.showToast({ title: res && res.error || '说明生成失败', icon: 'none' });
+        return;
+      }
+      const desc = [...String(res.description || '')].slice(0, 300).join('');
+      this.setData({ 'record.description': desc, descLen: [...desc].length });
+      wx.showToast({ title: '已生成（' + (res.styleName || '新风格') + '）', icon: 'none' });
+    } finally {
+      if (this._alive) this.setData({ descBusy: false });
+    }
+  },
+
   /** 由当前记录计算各维度每个选项的选中态 */
   buildDimView(record) {
     if (this.data.shared) {
@@ -419,7 +457,8 @@ Page({
         flowersLeaf: r.flowersLeaf || [],
         category: r.category || '其他',
         style: r.style || '其他',
-        occasion: r.occasion || []
+        occasion: r.occasion || [],
+        description: r.description || ''
       };
       await api.updateRecordTags(this.id, tags);
       api.bumpTagUsage(tags);

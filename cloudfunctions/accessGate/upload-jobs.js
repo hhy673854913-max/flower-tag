@@ -9,7 +9,7 @@ const idValue = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(valu
 const requestValue = value => typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(value);
 const ext = value => typeof value === 'string' && /^[a-z0-9]{1,10}$/.test(value.toLowerCase()) ? value.toLowerCase() : 'jpg';
 
-module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, checkedTags, fail, metadata, storage }) {
+module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, checkedTags, fail, metadata, storage, refreshEmbedding }) {
   const jobs = db.collection('uploadJobs');
   async function get(collection, id) {
     if (typeof id !== 'string' || !id || id.length > 256) fail('上传任务参数无效');
@@ -184,14 +184,20 @@ module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, 
   async function commit(event, openid, extra) {
     const s = await session(db, event.sessionId, openid);
     if (s.kind !== (extra ? 'extra' : 'primary')) fail('上传会话类型不匹配');
-    const ids = extra ? event.jobIds : [event.jobId];
-    if (!Array.isArray(ids) || !ids.length || ids.length > (extra ? 8 : 1)
+    // 主图提交可附带同会话的附加图任务，随本张一同归档到作品 extraFiles。
+    const extraIds = extra ? [] : event.extraJobIds || [];
+    if (!Array.isArray(extraIds) || extraIds.length > 8 || extraIds.some(id => !idValue(id))
+      || new Set(extraIds).size !== extraIds.length || extraIds.includes(event.jobId)) fail('上传提交参数无效');
+    const ids = extra ? event.jobIds : [event.jobId].concat(extraIds);
+    if (!Array.isArray(ids) || !ids.length || ids.length > (extra ? 8 : 9)
       || ids.some(id => !idValue(id)) || new Set(ids).size !== ids.length) fail('上传提交参数无效');
     const tags = extra ? {} : await checkedTags(event.tags, openid);
     if (Buffer.byteLength(JSON.stringify(tags), 'utf8') > 64 * 1024) fail('标签内容过长');
     const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
       ? Object.keys(value).sort().reduce((obj, key) => { obj[key] = stable(value[key]); return obj; }, {}) : value;
-    const fingerprint = digest(extra ? ids.slice().sort() : stable(tags));
+    // 指纹纳入附加图任务（排序后），保证附加图变化的重试不会被误判为已提交。
+    const fingerprint = digest(extra ? ids.slice().sort()
+      : [stable(tags), extraIds.slice().sort()]);
     const list = await Promise.all(ids.map(id => image(db, s, id)));
     // 已提交的重试不依赖文件仍存在（作品可能已被用户删除）。
     if (!list.every(j => j.state === 'committed')) {
@@ -249,9 +255,11 @@ module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, 
       } else {
         const old = await get(records, recordId);
         if (old) fail('该作品已经保存，请查看作品墙');
+        const attached = entries.slice(1).map(j => ({ fileID: j.sealedFileID, thumbFileID: j.sealedThumbFileID }));
+        if (attached.length > 8) fail('附加图最多 8 张，请重新选择');
         await records.doc(recordId).set({ data: Object.assign({}, tags, {
           _openid: openid, fileID: entries[0].sealedFileID, thumbFileID: entries[0].sealedThumbFileID,
-          createdAt: db.serverDate(), isPublic: false
+          extraFiles: attached, createdAt: db.serverDate(), isPublic: false
         }) });
       }
       for (const j of entries) await tx.collection('uploadJobs').doc(j._id).update({ data: {
@@ -259,6 +267,12 @@ module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, 
       } });
       await touch(tx, current);
       return { ok: true, id: recordId, committed: true };
+    }).then(result => {
+      // 新作品归档后异步生成向量；失败不影响已保存的作品与标签。
+      if (!extra && result && result.id && typeof refreshEmbedding === 'function') {
+        refreshEmbedding(result.id, tags).catch(() => {});
+      }
+      return result;
     });
   }
   async function referenced(j) {

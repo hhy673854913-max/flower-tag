@@ -7,7 +7,8 @@ Page({
   data: {
     list: [], loading: true, refreshing: false, checking: false, error: '',
     noMore: false, total: 0, countReady: false, countLoading: false, countError: '',
-    initialized: false, allowed: false, skeleton: [0, 1, 2, 3]
+    initialized: false, allowed: false, skeleton: [0, 1, 2, 3],
+    selecting: false, selectedCount: 0, allSelected: false, deleting: false, deleteProgress: ''
   },
   _lastLoadTime: 0,
   current(epoch) { return this._visible && epoch === this._epoch; },
@@ -28,7 +29,9 @@ Page({
     this._lastLoadTime = 0;
     this._nextSkip = 0;
     this._countSeq = (this._countSeq || 0) + 1;
-    this.setData({ list: [], total: 0, countReady: false, countLoading: false, countError: '', noMore: false });
+    this._selected = new Set();
+    this.setData({ list: [], total: 0, countReady: false, countLoading: false, countError: '', noMore: false,
+      selecting: false, selectedCount: 0, allSelected: false, deleting: false, deleteProgress: '' });
   },
   async onShow() {
     onboarding.pageShow(this);
@@ -65,7 +68,9 @@ Page({
     this._allowed = false;
     this._epoch = (this._epoch || 0) + 1;
     this._countSeq = (this._countSeq || 0) + 1;
-    this.setData({ allowed: false, loading: false, refreshing: false, checking: false, countLoading: false });
+    this._selected = new Set();
+    this.setData({ allowed: false, loading: false, refreshing: false, checking: false, countLoading: false,
+      selecting: false, selectedCount: 0, allSelected: false, deleting: false, deleteProgress: '' });
   },
   onUnload() { this.onHide(); this.clearContent(); },
   onWelcomeActivate() {},
@@ -108,7 +113,8 @@ Page({
     return page.records.filter(r => r._id && !seen.has(r._id) && seen.add(r._id)).map(r => {
       const fileID = r.thumbFileID || r.fileID || '';
       const url = page.urls[fileID] || '';
-      return { _id: r._id, fileID, url, desc: this.buildDesc(r), imageLoading: !!url, imageFailed: !url };
+      return { _id: r._id, fileID, url, desc: this.buildDesc(r), imageLoading: !!url, imageFailed: !url,
+        selected: this._selected && this._selected.has(r._id) };
     });
   },
   async retryCount() {
@@ -196,8 +202,94 @@ Page({
     return [r.category, (r.flowersMain || [])[0], r.style].filter(Boolean).join(' · ');
   },
   goDetail(e) {
-    if (!this._visible || !this._allowed || this.data.checking || this.data.refreshing) return;
+    if (!this._visible || !this._allowed || this.data.checking || this.data.refreshing || this.data.deleting) return;
     const id = e.currentTarget.dataset.id;
-    if (this.data.list.some(r => r._id === id)) wx.navigateTo({ url: '/pages/detail/detail?id=' + encodeURIComponent(id) });
+    if (!this.data.list.some(r => r._id === id)) return;
+    // 多选态点击为勾选/取消，非多选态点击进入详情。
+    if (this.data.selecting) return this.toggleSelect(id);
+    wx.navigateTo({ url: '/pages/detail/detail?id=' + encodeURIComponent(id) });
+  },
+  startSelecting() {
+    if (!this._visible || !this._allowed || this.data.checking || this.data.refreshing || this.data.deleting
+      || !this.data.list.length) return;
+    this._selected = new Set();
+    this.setData({ selecting: true, selectedCount: 0, allSelected: false });
+    this.updateSelection();
+  },
+  cancelSelecting() {
+    if (this.data.deleting) return;
+    this._selected = new Set();
+    this.setData({ selecting: false, selectedCount: 0, allSelected: false });
+    this.updateSelection();
+  },
+  // 选择状态以 JS 预计算为准，不在 WXML 调用方法；全选只覆盖已加载卡片。
+  updateSelection() {
+    const list = this.data.list.map(r => Object.assign({}, r, { selected: this._selected.has(r._id) }));
+    this.setData({ list, selectedCount: this._selected.size,
+      allSelected: list.length > 0 && this._selected.size === list.length });
+  },
+  toggleSelect(id) {
+    if (!this.data.selecting || this.data.deleting) return;
+    if (this._selected.has(id)) this._selected.delete(id);
+    else this._selected.add(id);
+    this.updateSelection();
+  },
+  toggleSelectAll() {
+    if (!this.data.selecting || this.data.deleting) return;
+    this._selected = this.data.allSelected ? new Set() : new Set(this.data.list.map(r => r._id));
+    this.updateSelection();
+  },
+  async removeSelected() {
+    if (!this.data.selecting || this.data.deleting || !this._selected.size) return;
+    const ids = Array.from(this._selected);
+    const accepted = await new Promise((resolve, reject) => wx.showModal({
+      title: '删除 ' + ids.length + ' 件作品',
+      content: '将同时删除云端图片与标签，不可恢复，确定删除吗？',
+      confirmText: '删除', confirmColor: '#c0392b',
+      success: r => resolve(r.confirm), fail: () => reject(new Error('确认窗口打开失败，请重试'))
+    })).catch(error => { wx.showToast({ title: error.message, icon: 'none' }); return false; });
+    if (!accepted) return;
+    const epoch = this._epoch;
+    this.setData({ deleting: true, deleteProgress: '正在删除 0/' + ids.length });
+    const deleted = [];
+    const failed = [];
+    // 分批调用，失败项保留在选中集中可重试，已成功项不再重复删除。
+    for (let i = 0; i < ids.length; i += 20) {
+      if (!this.current(epoch)) return;
+      const batch = ids.slice(i, i + 20);
+      try {
+        const result = await api.batchRemoveRecords(batch);
+        if (!this.current(epoch)) return;
+        (result.deleted || []).forEach(id => deleted.push(id));
+        (result.failed || []).forEach(item => failed.push(item));
+      } catch (error) {
+        if (!this.current(epoch)) return;
+        batch.forEach(id => failed.push({ id, error: error.message || '删除失败' }));
+      }
+      this.setData({ deleteProgress: '正在删除 ' + (deleted.length + failed.length) + '/' + ids.length });
+    }
+    if (!this.current(epoch)) return;
+    this.setData({ deleting: false, deleteProgress: '' });
+    if (deleted.length) {
+      // 删除是写操作，使会话缓存失效并刷新列表与总数。
+      api.invalidate();
+      await this.reload();
+    }
+    if (!this.current(epoch)) return;
+    if (failed.length) {
+      this._selected = new Set(failed.map(item => item.id));
+      this.setData({ selecting: true });
+      this.updateSelection();
+      wx.showModal({
+        title: failed.length + ' 件删除失败',
+        content: '已成功删除 ' + deleted.length + ' 件；失败 ' + failed.length + ' 件已保留选中，可重试。',
+        confirmText: '知道了', showCancel: false
+      });
+    } else {
+      this._selected = new Set();
+      this.setData({ selecting: false, selectedCount: 0, allSelected: false });
+      this.updateSelection();
+      wx.showToast({ title: '已删除 ' + deleted.length + ' 件', icon: 'success' });
+    }
   }
 });

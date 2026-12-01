@@ -31,7 +31,8 @@ Page({
     results: [],
     loading: true,
     hasFilter: false,
-    filtersCollapsed: false, filterSummary: '未设置筛选条件',
+    filtersCollapsed: true, filterSummary: '未设置筛选条件',
+    searchQuery: '', searching: false, searchMode: '', searchTip: '',
     selecting: false, selectedCount: 0, matchedCount: 0, hasMoreResults: false,
     error: '', checking: true, canBrowse: false, canShare: false, sharing: false,
     createdToken: '', opening: false
@@ -47,6 +48,8 @@ Page({
     this._images = new Map();
     this._identity = '';
     this._limit = BATCH_SIZE;
+    this._searchIds = null;   // 搜索命中的候选 ID 集；null 表示未启用搜索
+    this._searchSeq = 0;
   },
   current(epoch) { return this._visible && epoch === this._epoch; },
   onHide() {
@@ -66,9 +69,12 @@ Page({
     this._images.clear();
     this._selected.clear();
     this._unknownCreation = false;
+    this._searchIds = null;
+    this._searchSeq++;
     this.setData({
       records: [], results: [], dims: [], flowers: [], roleMode: 'any',
-      hasFilter: false, filterSummary: '未设置筛选条件', filtersCollapsed: false,
+      hasFilter: false, filterSummary: '未设置筛选条件', filtersCollapsed: true,
+      searchQuery: '', searching: false, searchMode: '', searchTip: '',
       selecting: false, selectedCount: 0, matchedCount: 0, hasMoreResults: false,
       createdToken: '', sharing: false, opening: false
     });
@@ -253,15 +259,17 @@ Page({
     this.compute();
   },
 
-  /** 同维度内「或」，跨维度「与」 */
+  /** 同维度内「或」，跨维度「与」；搜索命中集与标签筛选串联取交集 */
   compute() {
     const sel = this.snapshotSelection();
     const dimKeys = Object.keys(sel).filter(k => k !== 'flowers');
     const flowerSel = sel.flowers ? Object.keys(sel.flowers) : [];
-    const hasFilter = dimKeys.length > 0 || flowerSel.length > 0;
+    const searching = this._searchIds !== null;
+    const hasFilter = dimKeys.length > 0 || flowerSel.length > 0 || searching;
     const role = this.data.roleMode;
 
     this._matched = this.data.records.filter(r => {
+      if (searching && !this._searchIds.has(r._id)) return false;
       for (const key of dimKeys) {
         const wanted = Object.keys(sel[key]);
         const val = r[key];
@@ -284,9 +292,49 @@ Page({
       return `${dim ? dim.name : k}：${Object.keys(sel[k]).join('、')}`;
     });
     if (flowerSel.length) summary.unshift(`花材（${ROLE_TABS.find(r => r.key === role).name}）：${flowerSel.join('、')}`);
+    if (searching) summary.unshift(`搜索：${this.data.searchQuery}`);
     this._limit = BATCH_SIZE;
     this.setData({ hasFilter, filterSummary: summary.join('；') || '未设置筛选条件' });
     this.renderResults();
+  },
+
+  /** 搜索：调用向量检索，失败或未配置时服务端降级关键字；结果与标签筛选串联 */
+  onSearchInput(e) {
+    if (!this.canSearch()) return;
+    this.setData({ searchQuery: e.detail.value });
+  },
+  canSearch() {
+    return this._visible && this.data.canBrowse && !this.data.checking && !this.data.loading && !this.data.error
+      && !this.data.sharing;
+  },
+  async runSearch() {
+    if (!this.canSearch() || this.data.searching) return;
+    const query = (this.data.searchQuery || '').trim();
+    if (!query) { this.clearSearch(); return; }
+    const seq = ++this._searchSeq;
+    const epoch = this._epoch;
+    this.setData({ searching: true, searchTip: '' });
+    try {
+      const result = await api.searchRecords(query, 200);
+      if (!this.current(epoch) || seq !== this._searchSeq) return;
+      const ids = Array.isArray(result.recordIds) ? result.recordIds : [];
+      this._searchIds = new Set(ids);
+      this.setData({
+        searching: false,
+        searchMode: result.mode === 'vector' ? 'vector' : 'keyword',
+        searchTip: result.mode === 'keyword' ? '已切换为关键字搜索' : ''
+      });
+      this.compute();
+    } catch (e) {
+      if (!this.current(epoch) || seq !== this._searchSeq) return;
+      this.setData({ searching: false, searchTip: e.message || '搜索失败，请重试' });
+    }
+  },
+  clearSearch() {
+    this._searchSeq++;
+    this._searchIds = null;
+    this.setData({ searchQuery: '', searching: false, searchMode: '', searchTip: '' });
+    this.compute();
   },
 
   canEditFilters() {

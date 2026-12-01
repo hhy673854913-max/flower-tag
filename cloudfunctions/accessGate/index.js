@@ -8,7 +8,7 @@ const db = cloud.database();
 const accounts = db.collection('accessAccounts');
 const works = db.collection('records');
 const TAG_KEYS = ['colors', 'colorScheme', 'flowersMain', 'flowersSub', 'flowersLeaf',
-  'category', 'style', 'occasion', 'confidence'];
+  'category', 'style', 'occasion', 'description', 'confidence'];
 
 async function isAdmin(openid) {
   if (!openid) return false;
@@ -197,9 +197,10 @@ const getRecordPage = require('./record-page')({
   db, cloud, works, getAccount, isAdmin, owner, ownedWhere, usable, publicStatus, fail
 });
 const storage = require('@cloudbase/node-sdk').init({ env: cloud.DYNAMIC_CURRENT_ENV });
+const recordSearch = require('./record-search')({ db, works, ownedWhere, fail });
 const uploads = require('./upload-jobs')({
   db, cloud, userWrite, owner, filePrefix, pickTags, fail,
-  checkedTags, storage,
+  checkedTags, storage, refreshEmbedding: recordSearch.refreshEmbedding,
   metadata: args => storage.getUploadMetadata(args)
 });
 async function checkedTags(input, openid) {
@@ -225,6 +226,25 @@ async function ownedRecord(id, openid, collection = works) {
   const result = await collection.doc(id).get();
   if (!result.data || owner(result.data) !== openid) fail('无权操作该作品');
   return result.data;
+}
+// 单件删除统一语义：事务标记删除中并关闭分享 → 回收全部文件 → 删除记录。
+// 幂等：记录不存在视为已删除；批量删除逐件复用，与单件删除保持一致。
+async function removeOwnedRecord(id, openid) {
+  let record;
+  try {
+    record = await userWrite(openid, async tx => {
+      const record = await ownedRecord(id, openid, tx.collection('records'));
+      await tx.collection('records').doc(id).update({ data: { deleting: true, isPublic: false, shareToken: '' } });
+      return record;
+    });
+  } catch (error) {
+    if (/document.*(not exist|不存在)|not.?found/i.test(String(error && error.message || error))) return { already: true };
+    throw error;
+  }
+  if (record.deleting) return { already: true };
+  await deleteFiles(recordFiles(record));
+  await works.doc(id).remove();
+  return { already: false };
 }
 // 无记录 ID 提示时的兜底：按 _id 升序分页扫描本人全部作品，找到全部目标文件为止。
 async function scanOwnedForFiles(openid, wanted, ids) {
@@ -432,6 +452,7 @@ exports.main = async (event = {}) => {
       const result = await works.where(db.command.and([ownedWhere(openid), { deleting: db.command.neq(true) }])).count();
       return { ok: true, total: result.total };
     }
+    if (action === 'searchRecords') return await recordSearch.searchRecords(event, openid);
     if (action === 'getRecord') {
       const record = await ownedRecord(event.id, openid);
       if (record.deleting) fail('作品正在删除');
@@ -490,17 +511,31 @@ exports.main = async (event = {}) => {
         await collection.doc(event.id).update({ data });
         return data;
       });
+      // 说明或标签更新后异步刷新向量；失败不影响已保存内容。
+      if (event.tags !== undefined) recordSearch.refreshEmbedding(event.id, result).catch(() => {});
       return Object.assign({ ok: true }, result);
     }
     if (action === 'removeRecord') {
-      const record = await userWrite(openid, async tx => {
-        const record = await ownedRecord(event.id, openid, tx.collection('records'));
-        await tx.collection('records').doc(event.id).update({ data: { deleting: true, isPublic: false, shareToken: '' } });
-        return record;
-      });
-      await deleteFiles(recordFiles(record));
-      await works.doc(event.id).remove();
+      await removeOwnedRecord(event.id, openid);
       return { ok: true };
+    }
+    if (action === 'batchRemoveRecords') {
+      if (!Array.isArray(event.ids) || !event.ids.length) fail('请选择要删除的作品');
+      const ids = [...new Set(event.ids)];
+      if (ids.length > 200) fail('一次最多删除 200 件作品，请分批操作');
+      if (ids.some(id => typeof id !== 'string' || !id || id.length > 256)) fail('作品参数无效');
+      // 逐件复用单件删除语义；越权或失效项计入 failed，不中断整批。
+      const deleted = [];
+      const failed = [];
+      for (let i = 0; i < ids.length; i += 20) {
+        const batch = ids.slice(i, i + 20);
+        const results = await Promise.all(batch.map(async id => {
+          try { await removeOwnedRecord(id, openid); return { id }; }
+          catch (error) { return { id, error: String(error && error.message || error) || '删除失败' }; }
+        }));
+        results.forEach(item => { if (item.error) failed.push({ id: item.id, error: item.error }); else deleted.push(item.id); });
+      }
+      return { ok: true, deleted, failed };
     }
     if (action === 'listTags') {
       const result = await db.collection('tags').where(ownedWhere(openid))

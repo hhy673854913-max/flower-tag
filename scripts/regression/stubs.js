@@ -89,12 +89,29 @@ const nodeSdkStub = {
   }
 };
 
-/* https 最小桩：仅支持 upload-jobs.verifyFiles 的 HEAD 探测，对签名域名返回 200。 */
+/* https 最小桩：
+   - upload-jobs.verifyFiles 的 HEAD 探测：对签名域名返回 200。
+   - record-search 的 POST /embeddings：由 srv.embedResponder 决定响应，默认模拟未配置密钥时的失败。 */
 const httpsStub = {
   request: function (url, options, callback) {
+    // 兼容 (url, cb) 与 (url, options, cb) 两种签名。
+    if (typeof options === 'function') { callback = options; options = {}; }
+    const method = (options && options.method) || 'GET';
     const req = {
       on: function () { return req; },
-      end: function () {
+      end: function (payload) {
+        if (method === 'POST') {
+          // record-search 向量请求；测试通过 srv.embedResponder 注入成功/失败响应，默认 500 触发降级。
+          const responder = srv && srv.embedResponder;
+          const result = responder ? responder({ url: url, options: options, payload: payload }) : null;
+          const handlers = {};
+          const res = { statusCode: result ? result.statusCode : 500, on: function (event, cb) { handlers[event] = cb; return res; } };
+          if (callback) callback(res);
+          // 按真实事件顺序触发：data -> end。
+          if (result && result.body !== undefined && handlers.data) handlers.data(Buffer.from(result.body));
+          if (handlers.end) handlers.end();
+          return;
+        }
         const res = {
           statusCode: 200,
           resume: function () {},
@@ -240,6 +257,11 @@ function newServerFixture(options) {
   process.env.ADMIN_OPENIDS = '';
   delete process.env.ACCESS_CODES;
   delete process.env.ACCESS_CODE_HASH;
+  // 向量检索默认未配置（降级关键字模式）；用例可按需设置 EMBED_BASE_URL/API_KEY/MODEL。
+  delete process.env.EMBED_BASE_URL;
+  delete process.env.EMBED_API_KEY;
+  delete process.env.EMBED_MODEL;
+  delete process.env.EMBED_DIMENSIONS;
   const openid = 'openid-A';
   const hashA = crypto.createHash('sha256').update(openid).digest('hex');
   const prefix = 'userFiles/' + hashA + '/';
@@ -272,6 +294,8 @@ function newServerFixture(options) {
     files: {},
     // imgSecCheck openapi 结果覆盖位；为 null 时默认 { errCode: 0 }。
     imgSecCheckResult: null,
+    // record-search 向量请求响应注入：({url,options,payload}) => {statusCode, body}；为 null 时 POST 返回 500。
+    embedResponder: null,
     log: { queries: [] },
     failDocGets: opts.failDocGets || null
   };

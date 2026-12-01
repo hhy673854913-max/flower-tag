@@ -9,6 +9,7 @@
  *   QWEN_ENABLE_THINKING 可选，true/false；qwen3.7-flash 默认 false，其他模型默认不传
  *   KIMI_API_KEY      kimi 模式必填，Moonshot 开放平台 API Key
  *   KIMI_MODEL        可选，默认 moonshot-v1-32k-vision-preview
+ *   DASHSCOPE_MODEL   可选，默认 qwen-plus（cloud.ai 文本路径使用）
  */
 const cloud = require('wx-server-sdk');
 const https = require('https');
@@ -144,9 +145,9 @@ function normColor(v) {
 }
 // 色系：作品整体归属，单选，兜底「混合颜色」
 const COLOR_SCHEMES = ['红色系', '粉色系', '橙色系', '黄色系', '绿色系', '紫色系', '蓝色系', '白色系', '香槟色系', '复古色系', '混合颜色'];
-const CATEGORIES = ['婚车', '花束', '开业花篮', '手提花篮', '手捧花', '桌花/瓶插花', '花盒', '其他'];
+const CATEGORIES = ['婚车', '花束', '开业花篮', '手提花篮', '手捧花', '桌花/瓶插花', '花盒', '香烟', '有钱花人民币', '奶茶', '水果', '其他'];
 const STYLES = ['清新', '韩式', '欧式古典', '自然风', 'ins风', '中式', '复古', '森系', '现代简约', '其他'];
-const OCCASIONS = ['日常花礼', '生日', '表白/纪念日', '婚礼', '开业', '探望', '丧葬/祭奠', '节日', '家居装饰', '商务', '其他'];
+const OCCASIONS = ['日常花礼', '生日', '表白/纪念日', '婚礼', '订婚', '开业', '探望', '丧葬/祭奠', '节日', '家居装饰', '商务', '其他'];
 
 const SYSTEM_PROMPT = [
   '你是一名资深花艺师，擅长分析花艺作品照片。',
@@ -162,6 +163,7 @@ const SYSTEM_PROMPT = [
   '  "category": "作品形式，单选，只能从以下值中选：' + CATEGORIES.join('、') + '"，',
   '  "style": "花艺风格，单选，只能从以下值中选：' + STYLES.join('、') + '"，',
   '  "occasion": ["适合的用途场景，可从以下值中多选：' + OCCASIONS.join('、') + '"],',
+  '  "description": "一段约 150 字、可直接发给客户的中文作品介绍，描述花材搭配、色彩氛围与适用场景，不含价格、联系方式或夸大承诺",',
   '  "confidence": { "colors": 0到1, "colorScheme": 0到1, "flowers": 0到1, "category": 0到1, "style": 0到1, "occasion": 0到1 }',
   '}',
   '要求：',
@@ -170,7 +172,8 @@ const SYSTEM_PROMPT = [
   '3. 花材名称使用花艺行业通用中文名；玫瑰与月季请严格区分；不确定的花材不要编造，留空数组。',
   '4. 不要遗漏画面中占比较大的花材（如向日葵、绣球、百合等大花头花材）；主花是视觉占比最大、最焦点的一到两种花材；绿色配叶一律归入 leaf。',
   '5. 无法判断的维度，单选字段填"其他"，多选字段填空数组，对应 confidence 给低分；但 colors 不允许留空，colorScheme 不允许留空（兜底"混合颜色"）。',
-  '6. 只输出 JSON，不要 markdown 代码块，不要解释。'
+  '6. 只输出 JSON，不要 markdown 代码块，不要解释。',
+  '7. description 用自然流畅的中文，150 字左右，不超过 300 字，只输出介绍文本。'
 ].join('\n');
 
 function postJson(url, headers, body) {
@@ -215,6 +218,35 @@ function extractJson(text) {
   return JSON.parse(s.slice(start, end + 1));
 }
 
+// 纯文本生成：优先 cloud.ai() 文本路径，失败或返回空时回退 postJson 直连。
+// 视觉分析仍走主流程直连（含图片 base64，cloud.ai 视觉路径未验证），本函数仅供后续文本调用复用。
+async function generateText(messages, options) {
+  const opts = options || {};
+  try {
+    const model = cloud.ai().createModel('dashscope');
+    const result = await model.generateText({
+      model: process.env.DASHSCOPE_MODEL || 'qwen-plus',
+      messages
+    });
+    const text = result && result.choices && result.choices[0] && result.choices[0].message
+      ? result.choices[0].message.content : '';
+    if (text) return text;
+  } catch (error) {
+    console.warn('generateText cloud.ai 路径失败，回退直连：', error && error.message || error);
+  }
+  const provider = getProvider();
+  const resp = await postJson(
+    provider.url,
+    { Authorization: 'Bearer ' + provider.apiKey },
+    Object.assign({ model: provider.model, messages }, opts.requestBody || {})
+  );
+  if (resp.error) throw new Error(resp.error.message || 'AI 接口报错（' + provider.name + '）');
+  const content = resp.choices && resp.choices[0] && resp.choices[0].message
+    ? resp.choices[0].message.content : '';
+  if (!content) throw new Error('AI 返回为空');
+  return content;
+}
+
 function normalize(raw) {
   raw = raw || {};
   const inList = (v, list, fb) => (list.indexOf(v) >= 0 ? v : fb);
@@ -237,6 +269,9 @@ function normalize(raw) {
     category: inList(raw.category, CATEGORIES, '其他'),
     style: inList(raw.style, STYLES, '其他'),
     occasion: arrIn(raw.occasion, OCCASIONS),
+    description: typeof raw.description === 'string'
+      ? [...raw.description.trim()].slice(0, 300).join('')
+      : '',
     confidence: {
       colors: num(conf.colors),
       colorScheme: num(conf.colorScheme),
@@ -248,8 +283,78 @@ function normalize(raw) {
   };
 }
 
+// 说明重新生成的风格列表：前端按 styleIndex 循环使用，每次换一种语气。
+const DESCRIPTION_STYLES = [
+  { key: 'warm', name: '温馨自然', prompt: '语气温馨自然，像花艺师亲手写给客户的一段话，真诚不夸张' },
+  { key: 'elegant', name: '优雅文艺', prompt: '语气优雅文艺，可适当使用意象与比喻，但保持克制不俗艳' },
+  { key: 'lively', name: '活泼轻快', prompt: '语气活泼轻快，有生活气息，适合社交媒体分享，不用网络烂梗' },
+  { key: 'pro', name: '专业花艺', prompt: '语气专业客观，突出花材搭配、色彩层次与花艺技法，像作品档案说明' }
+];
+
+// 依据标签生成作品说明：不走视觉模型，只用文本路径（cloud.ai 优先、直连兜底）。
+async function regenerateDescription(event, openid) {
+  // 与视觉主流程一致：直连路径依赖 DASHSCOPE_API_KEY，未配置时给出可操作的提示。
+  const provider = getProvider();
+  if (!provider.apiKey) {
+    return { ok: false, error: '云函数未配置 ' + provider.keyEnv + ' 环境变量（当前 AI_PROVIDER=' + provider.name + '）' };
+  }
+  const styleIndex = Math.max(0, Math.min(DESCRIPTION_STYLES.length - 1, Math.floor(Number(event.styleIndex) || 0)));
+  const style = DESCRIPTION_STYLES[styleIndex];
+  const rawTags = event.tags && typeof event.tags === 'object' ? event.tags : {};
+  const inList = (v, list, fb) => (list.indexOf(v) >= 0 ? v : fb);
+  const arrIn = (v, list) => (Array.isArray(v) ? v.filter(x => list.indexOf(x) >= 0) : []);
+  const strArr = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 30)).slice(0, 30) : []);
+  const tags = {
+    colors: strArr(rawTags.colors).map(normColor).filter(Boolean).slice(0, 3),
+    colorScheme: inList(rawTags.colorScheme, COLOR_SCHEMES, '混合颜色'),
+    flowersMain: strArr(rawTags.flowersMain),
+    flowersSub: strArr(rawTags.flowersSub),
+    flowersLeaf: strArr(rawTags.flowersLeaf),
+    category: inList(rawTags.category, CATEGORIES, '其他'),
+    style: inList(rawTags.style, STYLES, '其他'),
+    occasion: arrIn(rawTags.occasion, OCCASIONS)
+  };
+  const lines = [
+    '你是一名资深花艺师，请根据以下作品标签写一段约 150 字的中文作品介绍。',
+    '要求：' + style.prompt + '；不超过 300 字；只输出介绍文本，不要标题、不要列表、不要价格或联系方式。',
+    '标签：',
+    '主花：' + (tags.flowersMain.join('、') || '无'),
+    '辅花：' + (tags.flowersSub.join('、') || '无'),
+    '叶材：' + (tags.flowersLeaf.join('、') || '无'),
+    '颜色：' + (tags.colors.join('、') || '无'),
+    '色系：' + tags.colorScheme,
+    '种类：' + tags.category,
+    '风格：' + tags.style,
+    '用途：' + (tags.occasion.join('、') || '无')
+  ].join('\n');
+  try {
+    const text = await generateText([
+      { role: 'system', content: '你只输出一段作品介绍文本，不输出任何其他内容。' },
+      { role: 'user', content: lines }
+    ]);
+    const description = [...String(text || '').trim()].slice(0, 300).join('');
+    if (!description) return { ok: false, error: 'AI 返回为空，请重试' };
+    return { ok: true, description, styleIndex, styleName: style.name };
+  } catch (error) {
+    console.warn('regenerateDescription 失败：', error && error.message || error);
+    return { ok: false, error: '说明生成失败，请稍后重试' };
+  }
+}
+
 exports.main = async (event) => {
   const startedAt = Date.now();
+  // 重新生成说明：仅需标签，不需要图片与上传任务。
+  if (event && event.regenerateDescription === true) {
+    const openid = cloud.getWXContext().OPENID;
+    if (!openid) return { ok: false, error: '无法识别当前微信用户' };
+    const account = await getAccount(openid);
+    const admin = await isAdmin(openid);
+    if (!admin && !(account && account.activated === true && !account.cleanupPending)) {
+      return { ok: false, error: '请先在「我的」输入校验码成为花艺师' };
+    }
+    return regenerateDescription(event, openid);
+  }
+
   const fileID = event && event.fileID;
   if (!fileID) return { ok: false, error: '缺少 fileID' };
 

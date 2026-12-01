@@ -480,6 +480,69 @@ async function main() {
     assert.strictEqual(attempts, 2, '只读状态检查应自动恢复一次，不要求用户点重新检查');
   });
 
+  console.log('\n[12] tagdict normalizeTags 的 description');
+  await test('N1 description 归一化：trim 后保留，超 300 码点截断，非字符串为 \'\'', async function () {
+    const dict = require('../../miniprogram/utils/tagdict.js');
+    const filled = dict.normalizeTags({ description: '  红玫瑰开业花篮，适合开业赠送  ' });
+    assert.strictEqual(filled.description, '红玫瑰开业花篮，适合开业赠送', '说明应 trim 后保留');
+    const long = dict.normalizeTags({ description: '花'.repeat(301) });
+    assert.strictEqual([...long.description].length, 300, '超 300 码点应截断到 300');
+    // 码点截断：emoji 等代理对字符按码点计，不得截断出半个代理对。
+    const emoji = dict.normalizeTags({ description: '🌹'.repeat(301) });
+    assert.strictEqual([...emoji.description].length, 300, 'emoji 按码点截断');
+    assert.ok([...emoji.description].every(ch => ch === '🌹'), '不得截断出半个代理对');
+    assert.strictEqual(dict.normalizeTags({ description: 42 }).description, '', '数字应归一为空串');
+    assert.strictEqual(dict.normalizeTags({ description: ['x'] }).description, '', '数组应归一为空串');
+    assert.strictEqual(dict.normalizeTags({}).description, '', '缺省应归一为空串');
+    assert.strictEqual(dict.normalizeTags(null).description, '', 'null 输入应归一为空串');
+  });
+
+  await test('N2 normalizeTags 枚举归一：新增种类与订婚可被正确保留', async function () {
+    const dict = require('../../miniprogram/utils/tagdict.js');
+    const out = dict.normalizeTags({
+      colors: ['红'], colorScheme: '红色系', category: '香烟', style: '韩式',
+      occasion: ['订婚', '生日'], flowersMain: ['玫瑰'], description: '测试'
+    });
+    assert.strictEqual(out.category, '香烟', '新增种类应保留');
+    assert.deepStrictEqual(out.occasion, ['订婚', '生日'], '订婚应保留');
+    const out2 = dict.normalizeTags({ category: '有钱花人民币', occasion: ['订婚'] });
+    assert.strictEqual(out2.category, '有钱花人民币');
+    assert.deepStrictEqual(out2.occasion, ['订婚']);
+    // 非法值仍归一到兜底。
+    const fallback = dict.normalizeTags({ category: '不存在的种类', occasion: ['不存在的用途'] });
+    assert.strictEqual(fallback.category, '其他', '非法种类应兜底为其他');
+    assert.deepStrictEqual(fallback.occasion, [], '非法用途应过滤为空数组');
+  });
+
+  console.log('\n[13] api.regenerateDescription');
+  await test('N3 regenerateDescription 透传标签与风格序号，失败返回 ok=false', async function () {
+    stubs.installClientGlobals();
+    const api = stubs.loadApi();
+    const tags = { flowersMain: ['玫瑰'], colors: ['红'], colorScheme: '红色系', category: '花束', style: '韩式', occasion: ['生日'] };
+    const base = global.wx.cloud.callFunction;
+    const view = { calls: [] };
+    global.wx.cloud.callFunction = async function (p) {
+      view.calls.push(p);
+      if (p.name === 'analyzeImage' && p.data && p.data.regenerateDescription === true) {
+        return { result: { ok: true, description: '一段温馨自然的作品介绍。', styleIndex: 0, styleName: '温馨自然' } };
+      }
+      return base(p);
+    };
+    const res = await api.regenerateDescription(tags, 2);
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.styleName, '温馨自然');
+    const call = view.calls[0];
+    assert.strictEqual(call.name, 'analyzeImage', '应调用 analyzeImage');
+    assert.strictEqual(call.data.regenerateDescription, true, '应带 regenerateDescription 标记');
+    assert.strictEqual(call.data.styleIndex, 2, '风格序号应透传');
+    assert.deepStrictEqual(call.data.tags, tags, '标签应透传');
+    // 云函数抛错时返回 ok=false 而不是抛出。
+    global.wx.cloud.callFunction = async function () { throw new Error('network down'); };
+    const bad = await api.regenerateDescription(tags, 0);
+    assert.strictEqual(bad.ok, false, '调用失败应返回 ok=false');
+    assert.ok(bad.error, '失败应带 error 文案');
+  });
+
   console.log('\n[回归结果] 客户端: 通过 ' + passed + ' / 失败 ' + failed);
   if (failed) {
     failures.forEach(function (item) {

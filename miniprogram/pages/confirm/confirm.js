@@ -6,7 +6,7 @@ const { DIMENSIONS, FLOWER_ROLES, normalizeTags } = require('../../utils/tagdict
 
 Page({
   data: {
-    items: [],      // { jobId, job, fileID, thumbFileID, tempPath, tags, saved, skipped }
+    items: [],      // { jobId, job, fileID, thumbFileID, tempPath, tags, saved, skipped, extras }
     current: 0,
     cur: null,      // 当前编辑副本 { fileID, tempPath, tags }
     dimView: [],    // 各维度选项 + 选中态（WXML 不支持 indexOf 等方法调用，选中态必须在 JS 预计算）
@@ -16,7 +16,11 @@ Page({
     saveProgress: 0,
     saveStage: '',
     unknown: false,
-    finished: false
+    finished: false,
+    extrasBusy: false,   // 正在选择/上传附加图
+    extrasMessage: '',   // 附加图上传进度文案
+    descCount: 0,        // 当前说明码点计数
+    descBusy: false      // 正在重新生成说明
   },
 
   onLoad() {
@@ -35,6 +39,7 @@ Page({
       thumbFileID: x.thumbFileID,
       tempPath: x.tempPath,
       tags: normalizeTags(x.tags),
+      extras: [],       // 本张已选附加图 { jobId, job, thumbFileID, tempPath, fileID }
       saved: false,
       skipped: false
     }));
@@ -92,8 +97,9 @@ Page({
     this.setData({
       items,
       current: i,
-      cur: { fileID: it.fileID, tempPath: it.tempPath, tags },
-      dimView: this.buildDimView(tags)
+      cur: { fileID: it.fileID, tempPath: it.tempPath, tags, extras: it.extras || [], extrasCount: (it.extras || []).length },
+      dimView: this.buildDimView(tags),
+      descCount: [...(tags.description || '')].length
     });
   },
 
@@ -187,6 +193,138 @@ Page({
     return r ? r.name : '';
   },
 
+  /** 说明输入：按码点截 300 字，实时计数 */
+  onDescriptionInput(e) {
+    if (!this.editable()) return;
+    const value = String(e.detail.value || '');
+    const chars = [...value];
+    const trimmed = chars.length > 300 ? chars.slice(0, 300).join('') : value;
+    this.setData({
+      ['cur.tags.description']: trimmed,
+      descCount: [...trimmed].length
+    });
+    // 超长时把截断后的值回写输入框，避免显示与数据不一致
+    if (trimmed !== value) this.setData({ ['cur.tags.description']: trimmed });
+  },
+
+  /** 重新生成说明：按标签调用 AI，styleIndex 循环使用不同风格 */
+  async regenerateDescription() {
+    if (!this.editable() || this.data.descBusy) return;
+    const index = this.data.current;
+    const tags = this.data.cur.tags;
+    this._descStyleIndex = ((this._descStyleIndex || 0) + 1) % 4;
+    this.setData({ descBusy: true });
+    wx.showToast({ title: '正在生成说明…', icon: 'none' });
+    try {
+      const res = await api.regenerateDescription({
+        colors: tags.colors, colorScheme: tags.colorScheme,
+        flowersMain: tags.flowersMain, flowersSub: tags.flowersSub, flowersLeaf: tags.flowersLeaf,
+        category: tags.category, style: tags.style, occasion: tags.occasion
+      }, this._descStyleIndex);
+      if (!this._alive || index !== this.data.current) return;
+      if (!res || !res.ok) {
+        wx.showToast({ title: res && res.error || '说明生成失败', icon: 'none' });
+        return;
+      }
+      const desc = [...String(res.description || '')].slice(0, 300).join('');
+      this.setData({ ['cur.tags.description']: desc, descCount: [...desc].length });
+      wx.showToast({ title: '已生成（' + (res.styleName || '新风格') + '）', icon: 'none' });
+    } finally {
+      if (this._alive) this.setData({ descBusy: false });
+    }
+  },
+
+  /** 当前作品附加图数量（确认页阶段按当前已选计算） */
+  extrasCount() {
+    const it = this.data.items[this.data.current];
+    return it && it.extras ? it.extras.length : 0;
+  },
+
+  /** 选择附加图：缩略图先行上传并审核，原图留到保存本张时随主图一起上传 */
+  async addExtraImages() {
+    if (!this.editable() || this.data.extrasBusy) return;
+    const index = this.data.current;
+    const it = this.data.items[index];
+    const remain = 8 - (it.extras ? it.extras.length : 0);
+    if (remain <= 0) return;
+    this.setData({ extrasBusy: true, extrasMessage: '正在选择附加图' });
+    const current = () => this._alive && this._flow && this._flow.alive()
+      && this.data.items[index] === it && !it.saved && !it.skipped;
+    try {
+      const lossless = wx.getStorageSync('upload_lossless') !== false;
+      const res = await this._flow.systemCall(() => wx.chooseMedia({
+        count: remain,
+        mediaType: ['image'],
+        sizeType: lossless ? ['original'] : ['compressed']
+      }));
+      await this._flow.checkpoint();
+      if (!current()) return;
+      // 选图预检：格式或大小不符的图片不进入上传，只处理通过的图片。
+      const picked = imageUtils.checkFiles(res.tempFiles);
+      if (picked.skipped.length) wx.showToast(imageUtils.skipToast(picked.skipped));
+      if (!picked.accepted.length) return;
+      const files = picked.accepted.slice(0, remain);
+      for (let i = 0; i < files.length; i++) {
+        await this._flow.checkpoint();
+        if (!current()) return;
+        const f = files[i];
+        this.setData({ extrasMessage: '正在上传附加图 ' + (i + 1) + ' / ' + files.length });
+        // 与主图同会话登记附加图任务（primary 会话 slot 上限 8，与服务端一致）
+        const job = await this._flow.prepare((it.extras ? it.extras.length : 0) + i, f.tempFilePath);
+        await this._flow.checkpoint();
+        if (!current()) { await this._flow.abandon(job.jobId).catch(() => {}); return; }
+        // 1. 先传缩略图并审核（原图留到保存本张时上传，与主图延迟原图上传一致）
+        const thumbPath = await imageUtils.compressThumb(f.tempFilePath);
+        await this._flow.checkpoint();
+        const thumbFileID = await api.uploadThumbImage(thumbPath, null, { job, controller: this._flow });
+        await this._flow.checkpoint();
+        if (!current()) { await this._flow.abandon(job.jobId).catch(() => {}); return; }
+        const secRes = await api.imgSecCheck(thumbFileID, job, 'thumb');
+        await this._flow.checkpoint();
+        if (!secRes || !secRes.ok) throw new Error(secRes && secRes.error || '安全检测失败，请重试');
+        it.extras = it.extras || [];
+        it.extras.push({ jobId: job.jobId, job, thumbFileID, tempPath: f.tempFilePath, fileID: '' });
+        this.setData({ items: this.data.items, ['cur.extras']: it.extras, ['cur.extrasCount']: it.extras.length });
+      }
+    } catch (err) {
+      if (this._alive && this._visible && !/cancel/.test(err && err.errMsg || '')) {
+        wx.showToast({ title: err.message || '附加图上传失败', icon: 'none' });
+      }
+    } finally {
+      if (this._alive && this._visible) this.setData({ extrasBusy: false, extrasMessage: '' });
+    }
+  },
+
+  /** 删除一张已选附加图：回收其暂存任务，不产生孤儿文件 */
+  async removeExtra(e) {
+    if (!this.editable() || this.data.extrasBusy) return;
+    const index = this.data.current;
+    const it = this.data.items[index];
+    const i = Number(e.currentTarget.dataset.index);
+    const extra = it && it.extras && it.extras[i];
+    if (!extra) return;
+    try {
+      await this._flow.abandon(extra.jobId);
+    } catch (_) {
+      if (this._alive && this._visible) wx.showToast({ title: '删除未完成，请重试', icon: 'none' });
+      return;
+    }
+    if (!this._alive) return;
+    it.extras.splice(i, 1);
+    this.setData({ items: this.data.items, ['cur.extras']: it.extras, ['cur.extrasCount']: it.extras.length });
+  },
+
+  /** 预览已选附加图缩略图 */
+  previewExtra(e) {
+    const it = this.data.items[this.data.current];
+    const urls = (it && it.extras || []).map(x => x.tempPath).filter(Boolean);
+    if (!urls.length) return;
+    const current = urls[Number(e.currentTarget.dataset.index)] || urls[0];
+    if (this._flow && this._flow.alive()) {
+      this._flow.systemCall(() => wx.previewImage({ urls, current }));
+    } else wx.previewImage({ urls, current });
+  },
+
   lowConf(dim) {
     const c = this.data.cur && this.data.cur.tags.confidence;
     return c && typeof c[dim] === 'number' && c[dim] < 0.6;
@@ -229,9 +367,30 @@ Page({
       await this._flow.checkpoint();
       if (!this._alive || !this._flow.alive()) return false;
       if (!secRes || !secRes.ok) throw new Error(secRes && secRes.error || '原图审核失败，请重试');
-      // 3. 提交归档：服务端复核双图摘要后写入作品。
+      // 2b. 附加图随本张一同上传原图并补审（缩略图已在上传时审核）；任一失败阻断保存。
+      const extras = it.extras || [];
+      for (let k = 0; k < extras.length; k++) {
+        const ex = extras[k];
+        if (!ex.fileID) {
+          this.setSaveStage('uploading', 0);
+          const originalPath = await imageUtils.compressOriginal(ex.tempPath);
+          await this._flow.checkpoint();
+          if (!this._alive || !this._flow.alive()) return false;
+          ex.fileID = await api.uploadWorkImage(originalPath,
+            progress => { if (this._alive && this._flow.alive() && this.data.items[i] === it) this.setSaveStage('uploading', progress); },
+            { job: ex.job, controller: this._flow });
+          await this._flow.checkpoint();
+          if (!this._alive || !this._flow.alive()) return false;
+        }
+        this.setSaveStage('auditing', 0);
+        const exSec = await api.imgSecCheck(ex.fileID, { jobId: ex.jobId }, 'original');
+        await this._flow.checkpoint();
+        if (!this._alive || !this._flow.alive()) return false;
+        if (!exSec || !exSec.ok) throw new Error(exSec && exSec.error || '附加图审核失败，请重试');
+      }
+      // 3. 提交归档：服务端复核双图摘要后写入作品，附加图随本张一同归档到 extraFiles。
       this.setSaveStage('committing', 0);
-      await api.commitUploadRecord(it.sessionId, it.jobId, it.snapshot);
+      await api.commitUploadRecord(it.sessionId, it.jobId, it.snapshot, extras.map(x => x.jobId));
       this.setSaveStage('', 0);
       this.markSaved(i);
       return true;
@@ -309,7 +468,13 @@ Page({
     if (!items[current].saved && !items[current].skipped) {
       this.setData({ saving: true });
       let response;
-      try { response = await this._flow.abandon(items[current].jobId); }
+      try {
+        response = await this._flow.abandon(items[current].jobId);
+        // 跳过本张时一并与回收已上传的附加图暂存任务，不产生孤儿文件。
+        for (const ex of items[current].extras || []) {
+          try { await this._flow.abandon(ex.jobId); } catch (_) { /* 云端过期兜底回收 */ }
+        }
+      }
       catch (error) {
         if (this._alive && this._flow.alive()) {
           this.setData({ saving: false, saveStage: '', saveProgress: 0 });
