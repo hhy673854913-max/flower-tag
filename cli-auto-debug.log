@@ -1,0 +1,15 @@
+﻿cli.bat : - 初始化
+所在位置 行:15 字符: 1811
++ ... M = 'dumb'; & "C:\Program Files (x86)\Tencent\微信web开发者工具\cli.bat" aut ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (- 初始化:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+
+(node:41104) [DEP0040] DeprecationWarning: The `punycode` module is deprecated. Please use a userland alternative inste
+ad.
+(Use `微信开发者工具 --trace-deprecation ...` to show where the warning was created)
+✔ IDE 已启动，HTTP 服务地址 http://127.0.0.1:11904
+- 准备中
+- 获取 AppID () 权限信息
+✔ 使用 AppID: wxb7dc3db65bb7edc0

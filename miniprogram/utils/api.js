@@ -149,6 +149,10 @@ async function uploadImage(filePath, thumbnail, onProgress, registration) {
     const task = wx.cloud.uploadFile({
       cloudPath, filePath,
       success: result => {
+        if (!result || typeof result.fileID !== 'string' || !result.fileID.startsWith('cloud://')) {
+          reject(new Error('图片上传失败，请重试'));
+          return;
+        }
         const expected = registration && (thumbnail ? registration.job.thumbFileID : registration.job.fileID);
         if (expected && result.fileID !== expected) reject(new Error('图片上传状态不一致，请重新上传'));
         else resolve(result.fileID);
@@ -247,8 +251,13 @@ async function analyzeImage(fileID) {
   try { return (await wx.cloud.callFunction({ name: 'analyzeImage', data: { fileID } })).result; }
   catch (error) { return { ok: false, error: error.errMsg || '分析服务暂不可用' }; }
 }
-async function imgSecCheck(fileID, job) {
-  try { return (await wx.cloud.callFunction({ name: 'imgSecCheck', data: { fileID, jobId: job && job.jobId } })).result; }
+async function imgSecCheck(fileID, job, phase) {
+  try {
+    const data = { fileID, jobId: job && job.jobId };
+    // 审核阶段：thumb=上传页只审缩略图，original=保存时审原图；不传由服务端按默认阶段处理。
+    if (phase) data.phase = phase;
+    return (await wx.cloud.callFunction({ name: 'imgSecCheck', data })).result;
+  }
   catch (error) { return { ok: false, error: error.errMsg || '安全检测暂不可用', accessDenied: true }; }
 }
 async function addRecord(record) { return (await accessGate('saveRecord', { record })).id; }

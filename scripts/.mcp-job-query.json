@@ -1,0 +1,1 @@
+{"collectionName":"uploadJobs","query":{"_id":"1e3f9187997575e9eb2e2088c2d040f9c9d27131a2c54b3c8653832f08baf0bd"},"projection":{"_id":1,"type":1,"state":1,"cloudPath":1,"thumbCloudPath":1,"fileID":1,"thumbFileID":1,"sessionId":1,"ownerOpenid":1},"limit":5}

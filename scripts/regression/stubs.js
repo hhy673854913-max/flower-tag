@@ -8,6 +8,35 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const MP = path.join(ROOT, 'miniprogram');
 
 let srv = null;
+
+/* 最小合法 JPEG（2x2 红色像素，由 jimp 生成并可被 jimp/image-size 桩解析），
+   供服务端回归预置 srv.files，确保 imgSecCheck 的 sizeOf/Jimp 处理真实字节。 */
+const MINI_JPEG_BASE64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wCEAAYEBQYFBAYGBQYHBwYIChAKCgkJChQODwwQFxQYGBcUFhYaHSUfGhsjHBYWICwgIyYnKSopGR8tMC0oMCUoKSgBBwcHCggKEwoKEygaFhooKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKCgoKP/AABEIAAIAAgMBEQACEQEDEQH/xAGiAAABBQEBAQEBAQAAAAAAAAAAAQIDBAUGBwgJCgsQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+gEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoLEQACAQIEBAMEBwUEBAABAncAAQIDEQQFITEGEkFRB2FxEyIygQgUQpGhscEJIzNS8BVictEKFiQ04SXxFxgZGiYnKCkqNTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqCg4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2dri4+Tl5ufo6ery8/T19vf4+fr/2gAMAwEAAhEDEQA/APOq+OP6RP8A/9k=';
+function miniJpeg() { return Buffer.from(MINI_JPEG_BASE64, 'base64'); }
+
+/* 服务端文件存储：fileID -> Buffer。srv.files 可由测试预置或经 uploadFile 写入。 */
+function storedFiles() { return srv && srv.files ? srv.files : {}; }
+
+/* image-size 最小桩：按 JPG/PNG 头解析真实字节宽高，回归环境未安装 image-size。 */
+function sizeOfStub(buf) {
+  if (buf && buf.length > 4 && buf[0] === 0xFF && buf[1] === 0xD8) {
+    let off = 2;
+    while (off + 9 < buf.length) {
+      if (buf[off] !== 0xFF) { off += 1; continue; }
+      const marker = buf[off + 1];
+      if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+        return { type: 'jpg', width: buf.readUInt16BE(off + 7), height: buf.readUInt16BE(off + 5) };
+      }
+      off += 2 + buf.readUInt16BE(off + 2);
+    }
+    return { type: 'jpg' };
+  }
+  if (buf && buf.length > 24 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47) {
+    return { type: 'png', width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+  }
+  return { type: undefined };
+}
+
 const cloudSdkStub = {
   DYNAMIC_CURRENT_ENV: Symbol('DYNAMIC_CURRENT_ENV'),
   init() {},
@@ -24,9 +53,22 @@ const cloudSdkStub = {
   deleteFile: async function (params) {
     return { fileList: (params.fileList || []).map(function (id) { return { fileID: id, status: 0 }; }) };
   },
+  downloadFile: async function (params) {
+    const id = params && params.fileID;
+    return { fileContent: storedFiles()[id] };
+  },
+  uploadFile: async function (params) {
+    const fileID = 'cloud://env.appid/' + params.cloudPath;
+    storedFiles()[fileID] = params.fileContent;
+    return { fileID: fileID };
+  },
   openapi: {
     security: {
-      msgSecCheck: async function () { return { errCode: 0, result: { suggest: 'pass' } }; }
+      msgSecCheck: async function () { return { errCode: 0, result: { suggest: 'pass' } }; },
+      // 默认通过；测试可将 srv.imgSecCheckResult 覆盖为 { errCode: 87014 } 模拟违规。
+      imgSecCheck: async function () {
+        return (srv && srv.imgSecCheckResult) || { errCode: 0 };
+      }
     }
   }
 };
@@ -34,8 +76,35 @@ const cloudSdkStub = {
 const nodeSdkStub = {
   init: function () {
     return {
-      getUploadMetadata: async function () { return { data: { fileId: 'cloud://stub/seed' } }; }
+      // 回显真实 cloudPath 的 fileId，满足 upload-jobs 对登记返回值的校验。
+      getUploadMetadata: async function (params) {
+        return { data: { fileId: 'cloud://env.appid/' + (params && params.cloudPath || '') } };
+      },
+      // 预约态 fileID 的下载已切到 node-sdk（503003 修复），与 cloud stub 读同一存储。
+      downloadFile: async function (params) {
+        const id = params && params.fileID;
+        return { fileContent: storedFiles()[id] };
+      }
     };
+  }
+};
+
+/* https 最小桩：仅支持 upload-jobs.verifyFiles 的 HEAD 探测，对签名域名返回 200。 */
+const httpsStub = {
+  request: function (url, options, callback) {
+    const req = {
+      on: function () { return req; },
+      end: function () {
+        const res = {
+          statusCode: 200,
+          resume: function () {},
+          on: function () { return res; }
+        };
+        if (callback) callback(res);
+      },
+      destroy: function () {}
+    };
+    return req;
   }
 };
 
@@ -43,6 +112,10 @@ const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === 'wx-server-sdk') { return cloudSdkStub; }
   if (request === '@cloudbase/node-sdk') { return nodeSdkStub; }
+  // 回归环境未安装 image-size，用最小头解析桩替代（jimp 已安装，走真实解码）。
+  if (request === 'image-size') { return sizeOfStub; }
+  // commit 前 verifyFiles 会对签名 URL 发 HEAD；拦截 https 避免真实外网请求。
+  if (request === 'https') { return httpsStub; }
   return origLoad.call(Module, request, parent, isMain);
 };
 
@@ -116,6 +189,7 @@ function makeDb(fixture) {
       exists: v => op('exists', v),
       serverDate: () => ({ __serverDate: true })
     },
+    serverDate: () => ({ __serverDate: true }),
     collection: collection,
     runTransaction: async function (fn) { return fn({ collection: collection }); }
   };
@@ -194,6 +268,10 @@ function newServerFixture(options) {
       shareLinks: { rows: [] },
       uploadJobs: { rows: [] }
     },
+    // fileID -> Buffer 的服务端文件存储，测试可预置或经 uploadFile 写入。
+    files: {},
+    // imgSecCheck openapi 结果覆盖位；为 null 时默认 { errCode: 0 }。
+    imgSecCheckResult: null,
     log: { queries: [] },
     failDocGets: opts.failDocGets || null
   };
@@ -206,13 +284,17 @@ function purgeAll() {
   const sep = path.sep;
   const sepAG = sep + 'accessGate' + sep;
   const sepMP = sep + 'miniprogram' + sep;
+  const sepISC = sep + 'imgSecCheck' + sep;
+  const sepAI = sep + 'analyzeImage' + sep;
   Object.keys(require.cache).forEach(function (key) {
-    if (key.indexOf(ROOT) === 0 && (key.indexOf(sepAG) >= 0 || key.indexOf(sepMP) >= 0)) {
+    if (key.indexOf(ROOT) === 0 && (key.indexOf(sepAG) >= 0 || key.indexOf(sepMP) >= 0
+      || key.indexOf(sepISC) >= 0 || key.indexOf(sepAI) >= 0)) {
       delete require.cache[key];
     }
   });
 }
 function loadGate() { purgeAll(); return require('../../cloudfunctions/accessGate/index.js'); }
+function loadImgSecCheck() { purgeAll(); return require('../../cloudfunctions/imgSecCheck/index.js'); }
 function loadApi() { purgeAll(); return require('../../miniprogram/utils/api.js'); }
 function loadIndexPage() { purgeAll(); require('../../miniprogram/pages/index/index.js'); return global.__pageConfig; }
 function loadFilterPage() { purgeAll(); require('../../miniprogram/pages/filter/filter.js'); return global.__pageConfig; }
@@ -327,5 +409,6 @@ function makePageInstance(config, data) {
 
 module.exports = {
   newServerFixture, installClientGlobals, makePageInstance,
-  loadGate, loadApi, loadIndexPage, loadFilterPage, loadImageUtil, loadMyPage, loadUploadPage, loadDetailPage, MP
+  loadGate, loadImgSecCheck, loadApi, loadIndexPage, loadFilterPage, loadImageUtil,
+  loadMyPage, loadUploadPage, loadDetailPage, miniJpeg, MP
 };

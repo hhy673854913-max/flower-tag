@@ -9,7 +9,7 @@ const idValue = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(valu
 const requestValue = value => typeof value === 'string' && /^[A-Za-z0-9_-]{16,64}$/.test(value);
 const ext = value => typeof value === 'string' && /^[a-z0-9]{1,10}$/.test(value.toLowerCase()) ? value.toLowerCase() : 'jpg';
 
-module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, checkedTags, fail, metadata }) {
+module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, checkedTags, fail, metadata, storage }) {
   const jobs = db.collection('uploadJobs');
   async function get(collection, id) {
     if (typeof id !== 'string' || !id || id.length > 256) fail('上传任务参数无效');
@@ -165,7 +165,14 @@ module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, 
     });
   }
   async function verifyFiles(list) {
-    const ids = list.reduce((all, j) => all.concat(j.fileID, j.thumbFileID), []);
+    // 延迟原图上传后暂存原图允许缺位，缺失文件由后续下载与摘要核对兜底。
+    const ids = [];
+    for (const j of list) {
+      for (const id of [j.fileID, j.thumbFileID]) {
+        if (typeof id === 'string' && id) ids.push(id);
+      }
+    }
+    if (!ids.length) return;
     const result = await cloud.getTempFileURL({ fileList: ids });
     const files = result.fileList || [];
     await Promise.all(ids.map(async id => {
@@ -190,11 +197,15 @@ module.exports = function ({ db, cloud, userWrite, owner, filePrefix, pickTags, 
     if (!list.every(j => j.state === 'committed')) {
       await verifyFiles(list);
       for (const j of list) {
-        if (!j.audit || j.audit.version !== 1 || j.audit.uploadVersion !== s.uploadVersion) fail('图片尚未通过安全审核，请重试上传');
+        if (!j.audit || j.audit.version !== 1 || j.audit.uploadVersion !== s.uploadVersion
+          || !j.audit.thumbHash || !j.audit.originalHash) fail('图片尚未通过安全审核，请重试上传');
         if (!j.sealedFileID || !j.sealedThumbFileID) fail('请重新登记上传图片');
-        const buffers = await Promise.all([j.fileID, j.thumbFileID].map(fileID => cloud.downloadFile({ fileID })));
-        if (buffers.some((f, i) => crypto.createHash('sha256').update(f.fileContent).digest('hex')
-          !== (i ? j.audit.thumbHash : j.audit.originalHash))) fail('图片内容已变化，请重新审核');
+        // 主图延迟原图上传：归档前必须原图已上传且双图均已审核；附加图维持双图一次审的旧流程。
+        // 提交前重新下载实际字节核对摘要，防传一半或替换；字节不完整/不匹配不归档。
+        // fileID 由 getUploadMetadata 预生成（预约态），wx-server-sdk 无法解析（503003），下载须走 node-sdk。
+        const buffers = await Promise.all([j.fileID, j.thumbFileID].map(fileID => storage.downloadFile({ fileID })));
+        if (buffers.some((f, i) => !f || !Buffer.isBuffer(f.fileContent)
+          || crypto.createHash('sha256').update(f.fileContent).digest('hex') !== (i ? j.audit.thumbHash : j.audit.originalHash))) fail('图片内容已变化，请重新审核');
         // 正式路径只允许服务端写；先永久绑定摘要，同任务并发只能复制相同字节。
         const sealedHash = digest([j.audit.originalHash, j.audit.thumbHash]);
         await userWrite(openid, async (tx, account) => {

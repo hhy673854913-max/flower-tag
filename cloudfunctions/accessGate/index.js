@@ -199,7 +199,7 @@ const getRecordPage = require('./record-page')({
 const storage = require('@cloudbase/node-sdk').init({ env: cloud.DYNAMIC_CURRENT_ENV });
 const uploads = require('./upload-jobs')({
   db, cloud, userWrite, owner, filePrefix, pickTags, fail,
-  checkedTags,
+  checkedTags, storage,
   metadata: args => storage.getUploadMetadata(args)
 });
 async function checkedTags(input, openid) {

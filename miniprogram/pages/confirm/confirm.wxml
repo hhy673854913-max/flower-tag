@@ -50,7 +50,12 @@
 
           <view class="action-row">
             <view class="btn-ghost act" bindtap="skipCurrent">跳过</view>
-            <view class="btn-primary act" bindtap="saveCurrent">保存本张</view>
+            <view class="btn-primary act {{saving ? 'disabled' : ''}}" bindtap="saveCurrent">
+              {{saving && saveStage === 'uploading' ? '正在保存原图 ' + saveProgress + '%' : saving && saveStage === 'auditing' ? '正在审核原图' : saving && saveStage === 'committing' ? '正在写入作品' : '保存本张'}}
+            </view>
+          </view>
+          <view wx:if="{{saving && saveStage === 'uploading'}}" class="upload-track">
+            <view class="upload-fill" style="width: {{saveProgress}}%;"></view>
           </view>
           <view class="btn-primary {{saving ? 'disabled' : ''}} save-all" bindtap="saveAll">全部保存（剩余 {{remaining}}）</view>
           <view wx:if="{{unknown}}" class="btn-ghost save-all" bindtap="checkSaveResult">保存结果待确认 · 点击核对</view>

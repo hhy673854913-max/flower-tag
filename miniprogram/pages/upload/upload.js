@@ -4,11 +4,10 @@ const onboarding = require('../../utils/onboarding');
 const imageUtils = require('../../utils/image');
 
 const STAGES = {
-  uploading: { label: '正在保存原图', hint: '原图单独保存，方便以后查看高清细节', step: 1 },
-  compressing: { label: '正在生成缩略图', hint: '为图片分析和作品列表准备轻量副本', step: 2 },
-  thumbnail: { label: '正在上传缩略图', hint: '接下来会检查图片并整理标签', step: 2 },
-  checking: { label: '正在检查图片', hint: '图片检查结束后开始分析', step: 3 },
-  analyzing: { label: 'AI 正在整理标签', hint: '', step: 4 }
+  compressing: { label: '正在生成缩略图', hint: '为图片分析和作品列表准备轻量副本', step: 1 },
+  thumbnail: { label: '正在上传缩略图', hint: '接下来会检查图片并整理标签', step: 1 },
+  checking: { label: '正在检查图片', hint: '图片检查结束后开始分析', step: 2 },
+  analyzing: { label: 'AI 正在整理标签', hint: '', step: 3 }
 };
 // 这些是等待提示，并非模型内部各维度的识别进度。
 const ANALYSIS_HINTS = [
@@ -20,7 +19,7 @@ const ANALYSIS_HINTS = [
 
 Page({
   data: {
-    items: [],        // { tempPath, status, error, fileID, tags }
+    items: [],        // { tempPath, status, error, thumbFileID, jobId, job, tags }
     running: false,
     lossless: true,   // 默认原图无损上传
     doneCount: 0,
@@ -191,7 +190,6 @@ Page({
         tempPath: f.tempFilePath,
         status: 'pending',
         error: '',
-        fileID: '',
         tags: null
       }));
       await this.clearList('replace');
@@ -207,7 +205,7 @@ Page({
     } finally { this._choosing = false; }
   },
 
-  /** 逐张处理：原图入库 → 生成分析副本 → AI 打标 */
+  /** 逐张处理：生成缩略图 → 上传缩略图 → 审核缩略图 → AI 打标；原图留到确认页保存时再传 */
   async processAll() {
     const controller = this._flow;
     this.setData({ running: true });
@@ -229,7 +227,6 @@ Page({
     const item = this.data.items[i];
     const attempt = this._attemptSeq = (this._attemptSeq || 0) + 1;
     this.setData({ [key + '.attempt']: attempt });
-    let fileID = '';
     let thumbFileID = '';
     const current = () => !this._disposed && controller === this._flow && controller.alive()
       && this.data.items[i] && this.data.items[i].attempt === attempt;
@@ -238,17 +235,10 @@ Page({
       await checkpoint();
       const job = await controller.prepare(i, item.tempPath);
       await checkpoint();
-      this.setData({ [key + '.jobId']: job.jobId, [key + '.sessionId']: controller.sessionId });
-      // 1. 原图无损存入云存储 works/
-      this.setData({ [key + '.error']: '' });
-      this.setStage(i, 'uploading');
-      fileID = await api.uploadWorkImage(item.tempPath,
-        progress => { if (current()) this.uploadProgress(i, 'uploading', progress); }, { job, controller });
-      await checkpoint();
-      this.setData({ [key + '.fileID']: fileID });
+      this.setData({ [key + '.jobId']: job.jobId, [key + '.job']: job, [key + '.sessionId']: controller.sessionId, [key + '.error']: '' });
 
-      // 2. 生成压缩缩略图上传 thumbs/（长期保存：列表/详情展示 + AI 分析共用，不覆盖原图）
-      // 先等比降到 1600px 再压缩质量，缩略图上传显著更快；审核副本由服务端从原图派生。
+      // 1. 生成压缩缩略图上传 thumbs/（长期保存：列表/详情展示 + AI 分析共用，不覆盖原图）
+      // 原图不在上传页传输，留到确认页保存时上传；先等比降尺寸再压缩，缩略图上传显著更快。
       this.setStage(i, 'compressing');
       const thumbPath = await imageUtils.compressThumb(item.tempPath);
       await checkpoint();
@@ -258,15 +248,15 @@ Page({
       await checkpoint();
       this.setData({ [key + '.thumbFileID']: thumbFileID });
 
-      // 3. 安全审查 (imgSecCheck)
+      // 2. 安全审查缩略图 (imgSecCheck)
       // 注意：imgSecCheck 接口限制图片大小必须 <= 1MB，如果压缩后的 thumbFile 依然超过 1MB 会报错 invalid media size
-      // 云端从登记原图生成审核副本，普通错误同样阻断。
+      // 缩略图阶段由服务端按 phase 只审核缩略图并绑定摘要；普通错误同样阻断。
       this.setStage(i, 'checking');
-      const secRes = await api.imgSecCheck(thumbFileID, job);
+      const secRes = await api.imgSecCheck(thumbFileID, job, 'thumb');
       await checkpoint();
       if (!secRes || !secRes.ok) throw new Error(secRes && secRes.error || '安全检测失败，请重试');
 
-      // 4. 云函数调视觉模型打标（直接复用 thumbs/ 缩略图，云函数不再删图）
+      // 3. 云函数调视觉模型打标（直接复用 thumbs/ 缩略图，云函数不再删图）
       this.setStage(i, 'analyzing');
       const result = await api.analyzeImage(thumbFileID);
       await checkpoint();
@@ -303,7 +293,7 @@ Page({
       try {
         if (old.jobId) await controller.abandon(old.jobId);
         if (this._disposed || controller !== this._flow || !controller.alive()) return;
-        this.setData({ ['items[' + i + '].fileID']: '', ['items[' + i + '].thumbFileID']: '' });
+        this.setData({ ['items[' + i + '].thumbFileID']: '', ['items[' + i + '].job']: null, ['items[' + i + '].jobId']: '' });
       } catch (error) {
         if (!this._disposed && controller === this._flow && controller.alive()) wx.showToast({ title: '旧图片放弃未完成，请重试', icon: 'none' });
         return;
@@ -342,7 +332,7 @@ Page({
     getApp().globalData.pendingList = ready.map(x => ({
       sessionId: controller.sessionId,
       jobId: x.jobId,
-      fileID: x.fileID,
+      job: x.job,
       thumbFileID: x.thumbFileID,
       tempPath: x.tempPath,
       tags: x.tags

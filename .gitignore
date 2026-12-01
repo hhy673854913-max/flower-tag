@@ -16,3 +16,4 @@ node_modules/
 # 安全扫描钩子的运行状态（按会话生成，每次会话都会变）
 **/.mimosa/hook-state/
 **/.mimosa/hook-status/
+private.wxb7dc3db65bb7edc0.key

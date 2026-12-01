@@ -1,0 +1,1 @@
+{"collectionName":"records","query":{},"projection":{"_id":1,"fileID":1,"thumbFileID":1,"createdAt":1},"sort":[{"key":"createdAt","direction":-1}],"limit":3}

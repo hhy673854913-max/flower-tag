@@ -1,10 +1,12 @@
 'use strict';
-/* 服务端回归：getOwnFileUrls 提示加速与安全边界 + 冒烟。 */
+/* 服务端回归：getOwnFileUrls 提示加速与安全边界 + 延迟原图上传链路 + 冒烟。 */
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const stubs = require('./stubs.js');
 const CF = path.join(stubs.MP, '..', 'cloudfunctions', 'accessGate');
+const MP_DIR = stubs.MP;
 
 let passed = 0, failed = 0;
 const failures = [];
@@ -140,6 +142,182 @@ async function main() {
     const src = fs.readFileSync(path.join(CF, 'index.js'), 'utf8');
     assert.ok(src.indexOf('assertFile') < 0, 'assertFile 应已删除');
     assert.ok(src.indexOf('assertLegacyFile') < 0, 'assertLegacyFile 应已删除');
+  });
+
+  console.log('\n[3] 延迟原图上传：upload-jobs + imgSecCheck');
+
+  /* 通过 accessGate 正常登记主图会话与图片任务，返回 { f, gate, isc, session, job }。
+     registerJob=false 时只建会话不登记图片（用于“未登记任务不得审核”用例）。 */
+  async function setupUpload(options) {
+    const opts = options || {};
+    const f = stubs.newServerFixture({ recordCount: 1 });
+    f.collections.records.rows.length = 0; // 上传用例从空作品墙开始，便于断言新增记录数
+    const gate = stubs.loadGate();
+    const isc = stubs.loadImgSecCheck();
+    const begin = await gate.main({ action: 'beginUploadSession', requestId: 'req-session-0001', kind: 'primary' });
+    assert.strictEqual(begin.ok, true, '建会话应成功: ' + begin.error);
+    if (opts.registerJob === false) return { f: f, gate: gate, isc: isc, session: begin };
+    const prep = await gate.main({
+      action: 'prepareUploadJob', sessionId: begin.sessionId,
+      requestId: 'req-image-0000001', slot: 0, originalExt: 'jpg', thumbExt: 'jpg'
+    });
+    assert.strictEqual(prep.ok, true, '登记图片任务应成功: ' + prep.error);
+    assert.ok(prep.fileID && prep.thumbFileID, '登记应返回原图与缩略图 fileID');
+    return { f: f, gate: gate, isc: isc, session: begin, job: prep };
+  }
+  function sha256(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
+  function jobRow(f, jobId) {
+    return f.collections.uploadJobs.rows.find(r => r._id === jobId);
+  }
+  /* 预置暂存字节：只放缩略图模拟「延迟原图上传」，both=true 时双图都放。 */
+  function stageFiles(f, job, both) {
+    f.files[job.thumbFileID] = stubs.miniJpeg();
+    if (both) f.files[job.fileID] = stubs.miniJpeg();
+  }
+  const GOOD_TAGS = {
+    colors: ['红'], colorScheme: '红色系', category: '花束', style: '韩式', occasion: ['生日'],
+    flowersMain: [], flowersSub: [], flowersLeaf: []
+  };
+
+  await test('R1 仅缩略图上传与审核：audit 绑定 thumbHash，originalHash 为空', async function () {
+    const { f, isc, job } = await setupUpload();
+    stageFiles(f, job, false); // 只传缩略图，原图缺位
+    assert.strictEqual(f.files[job.fileID], undefined, '延迟原图：暂存区应无原图');
+    const res = await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    assert.strictEqual(res.ok, true, '缩略图审核应通过: ' + res.error);
+    const j = jobRow(f, job.jobId);
+    assert.strictEqual(j.audit.version, 1);
+    assert.strictEqual(j.audit.thumbHash, sha256(f.files[job.thumbFileID]), 'thumbHash 应绑定缩略图实际字节');
+    assert.ok(!j.audit.originalHash, '未审原图时 originalHash 必须为空');
+    assert.ok(j.audit.thumbAt > 0, '应记录缩略图审核时间');
+    assert.strictEqual(j.audit.uploadVersion, jobRow(f, job.jobId).audit.uploadVersion);
+  });
+
+  await test('R2 缩略图违规（87014）：返回 isViolated，不写入 audit', async function () {
+    const { f, isc, job } = await setupUpload();
+    stageFiles(f, job, false);
+    f.imgSecCheckResult = { errCode: 87014 };
+    const res = await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    assert.strictEqual(res.ok, false);
+    assert.strictEqual(res.isViolated, true, '违规应标记 isViolated');
+    assert.ok(!jobRow(f, job.jobId).audit, '违规不得写入 audit');
+  });
+
+  await test('R3 AI 识别不再要求原图：analyzeImage 复核只查 thumbHash', function () {
+    const src = fs.readFileSync(path.join(CF, '..', 'analyzeImage', 'index.js'), 'utf8');
+    assert.ok(src.indexOf('job.audit.thumbHash') >= 0, 'AI 复核应绑定缩略图摘要');
+    assert.ok(src.indexOf('originalHash') < 0, 'AI 复核不得要求 originalHash（原图保存时才上传）');
+  });
+
+  await test('R4 未先审缩略图时 original 审核被拒绝', async function () {
+    const { f, isc, job } = await setupUpload();
+    stageFiles(f, job, true);
+    const res = await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    assert.strictEqual(res.ok, false, '缺 thumbHash 时 original 必须失败');
+    assert.ok(String(res.error).indexOf('缩略图') >= 0, '实际文案: ' + res.error);
+    assert.ok(!jobRow(f, job.jobId).audit, '失败不得写入 audit');
+  });
+
+  await test('R5 保存时原图审核：绑定 originalHash 且保留 thumbHash', async function () {
+    const { f, isc, job } = await setupUpload();
+    stageFiles(f, job, false);
+    await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    const thumbHash = jobRow(f, job.jobId).audit.thumbHash;
+    f.files[job.fileID] = stubs.miniJpeg(); // 确认保存时才上传原图
+    const res = await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    assert.strictEqual(res.ok, true, '原图审核应通过: ' + res.error);
+    const audit = jobRow(f, job.jobId).audit;
+    assert.strictEqual(audit.originalHash, sha256(f.files[job.fileID]), 'originalHash 应绑定原图实际字节');
+    assert.strictEqual(audit.thumbHash, thumbHash, 'original 审核必须保留已有 thumbHash');
+    assert.ok(audit.originalAt >= audit.thumbAt, '原图审核时间不得早于缩略图');
+  });
+
+  await test('R6 phase 与 fileID 不匹配被拒绝', async function () {
+    const { f, isc, job } = await setupUpload();
+    stageFiles(f, job, true);
+    const res = await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'thumb' });
+    assert.strictEqual(res.ok, false, 'phase=thumb 却传原图 fileID 应失败');
+    const res2 = await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'original' });
+    assert.strictEqual(res2.ok, false, 'phase=original 却传缩略图 fileID 应失败');
+  });
+
+  await test('R7 提交需双摘要齐全：缺 originalHash 时 commit 拒绝，补齐后归档成功', async function () {
+    const { f, gate, isc, session, job } = await setupUpload();
+    stageFiles(f, job, false);
+    await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    const denied = await gate.main({
+      action: 'commitUploadRecord', sessionId: session.sessionId, jobId: job.jobId, tags: GOOD_TAGS
+    });
+    assert.strictEqual(denied.ok, false, '缺原图摘要不得归档');
+    assert.ok(String(denied.error).indexOf('安全审核') >= 0, '实际文案: ' + denied.error);
+    assert.strictEqual(f.collections.records.rows.length, 0, '失败不得写 records');
+
+    f.files[job.fileID] = stubs.miniJpeg();
+    await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    const done = await gate.main({
+      action: 'commitUploadRecord', sessionId: session.sessionId, jobId: job.jobId, tags: GOOD_TAGS
+    });
+    assert.strictEqual(done.ok, true, '双摘要齐全应归档: ' + done.error);
+    assert.strictEqual(done.committed, true);
+    const rec = f.collections.records.rows.find(r => r._id === done.id);
+    assert.ok(rec, '应写入 records');
+    assert.ok(rec.fileID.indexOf('sealedFiles/') >= 0, '正式 fileID 应指向 sealedFiles');
+    assert.ok(f.files[rec.fileID] && f.files[rec.thumbFileID], '归档应复制双图到 sealed 路径');
+    assert.strictEqual(jobRow(f, job.jobId).state, 'committed');
+  });
+
+  await test('R8 同一任务重复 commit 幂等：只保留一条 records', async function () {
+    const { f, gate, isc, session, job } = await setupUpload();
+    stageFiles(f, job, true);
+    await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    const payload = { action: 'commitUploadRecord', sessionId: session.sessionId, jobId: job.jobId, tags: GOOD_TAGS };
+    const first = await gate.main(payload);
+    const second = await gate.main(payload);
+    assert.strictEqual(first.ok, true, first.error);
+    assert.strictEqual(second.ok, true, '重复提交应幂等成功: ' + second.error);
+    assert.strictEqual(second.id, first.id, '重复提交应返回同一作品');
+    assert.strictEqual(f.collections.records.rows.length, 1, '重复提交不得产生第二条 records');
+  });
+
+  await test('R9 暂存原图字节被篡改：commit 拒绝归档', async function () {
+    const { f, gate, isc, session, job } = await setupUpload();
+    stageFiles(f, job, true);
+    await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    // 审核后替换原图字节（摘要不再匹配）。
+    const tampered = Buffer.concat([stubs.miniJpeg(), Buffer.from([0])]);
+    f.files[job.fileID] = tampered;
+    const res = await gate.main({
+      action: 'commitUploadRecord', sessionId: session.sessionId, jobId: job.jobId, tags: GOOD_TAGS
+    });
+    assert.strictEqual(res.ok, false, '字节不匹配不得归档');
+    assert.ok(String(res.error).indexOf('重新审核') >= 0, '实际文案: ' + res.error);
+    assert.strictEqual(f.collections.records.rows.length, 0);
+  });
+
+  await test('R10 撤销/清理中：original 审核与 commit 均失败', async function () {
+    const { f, gate, isc, session, job } = await setupUpload();
+    stageFiles(f, job, true);
+    await isc.main({ fileID: job.thumbFileID, jobId: job.jobId, phase: 'thumb' });
+    // 模拟管理员撤销触发清理：cleanupPending 后账号不再可用。
+    f.collections.accessAccounts.rows[0].cleanupPending = true;
+    const sec = await isc.main({ fileID: job.fileID, jobId: job.jobId, phase: 'original' });
+    assert.strictEqual(sec.ok, false, '清理中原图审核应失败');
+    const res = await gate.main({
+      action: 'commitUploadRecord', sessionId: session.sessionId, jobId: job.jobId, tags: GOOD_TAGS
+    });
+    assert.strictEqual(res.ok, false, '清理中 commit 应失败');
+    assert.strictEqual(f.collections.records.rows.length, 0);
+  });
+
+  await test('R11 静态断言：上传页不再传原图，确认页承担原图上传与 original 审核', function () {
+    const uploadSrc = fs.readFileSync(path.join(MP_DIR, 'pages', 'upload', 'upload.js'), 'utf8');
+    const confirmSrc = fs.readFileSync(path.join(MP_DIR, 'pages', 'confirm', 'confirm.js'), 'utf8');
+    assert.ok(uploadSrc.indexOf('api.uploadWorkImage') < 0, '上传页不得再调 uploadWorkImage 传原图');
+    assert.ok(uploadSrc.indexOf('uploadThumbImage') >= 0, '上传页应只传缩略图');
+    assert.ok(confirmSrc.indexOf('uploadWorkImage') >= 0, '确认页保存时应上传原图');
+    assert.ok(confirmSrc.indexOf("'original'") >= 0, '确认页应以 original 阶段审核原图');
   });
 
   console.log('\n[回归结果] 服务端: 通过 ' + passed + ' / 失败 ' + failed);

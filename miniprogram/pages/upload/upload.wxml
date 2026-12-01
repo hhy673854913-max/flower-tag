@@ -54,11 +54,11 @@
         </view>
         <block wx:if="{{item.status !== 'pending' && item.status !== 'done' && item.status !== 'error'}}">
           <view class="stage-meta">
-            <text>{{item.stageStep}} / 4</text>
-            <text wx:if="{{item.status === 'uploading' || item.status === 'thumbnail'}}"> · 已上传 {{item.uploadProgress}}%</text>
+            <text>{{item.stageStep}} / 3</text>
+            <text wx:if="{{item.status === 'thumbnail'}}"> · 已上传 {{item.uploadProgress}}%</text>
             <text> · 已等待 {{item.elapsedSeconds}} 秒</text>
           </view>
-          <view class="upload-track" wx:if="{{item.status === 'uploading' || item.status === 'thumbnail'}}">
+          <view class="upload-track" wx:if="{{item.status === 'thumbnail'}}">
             <view class="upload-fill" style="width: {{item.uploadProgress}}%;"></view>
           </view>
           <view class="stage-hint">{{item.hint}}</view>

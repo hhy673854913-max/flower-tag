@@ -272,6 +272,32 @@ async function main() {
     assert.strictEqual(info.history[0].version, '1.6.0');
   });
 
+  await test('K6 延迟原图：上传页只传缩略图并审 thumb 阶段', function () {
+    const uploadSrc = fs.readFileSync(path.join(MP, 'pages', 'upload', 'upload.js'), 'utf8');
+    assert.ok(uploadSrc.indexOf('api.uploadWorkImage(') < 0, '上传页不得再调 api.uploadWorkImage 传原图');
+    assert.ok(uploadSrc.indexOf('api.uploadThumbImage(') >= 0, '上传页应调 uploadThumbImage 只传缩略图');
+    assert.ok(uploadSrc.indexOf("imgSecCheck(thumbFileID, job, 'thumb')") >= 0, '上传页应以 thumb 阶段审核缩略图');
+  });
+
+  await test('K7 延迟原图：确认页保存时传原图并以 original 阶段审核', function () {
+    const confirmSrc = fs.readFileSync(path.join(MP, 'pages', 'confirm', 'confirm.js'), 'utf8');
+    assert.ok(confirmSrc.indexOf('api.uploadWorkImage(') >= 0, '确认页保存时应调 uploadWorkImage 传原图');
+    assert.ok(confirmSrc.indexOf("imgSecCheck(it.fileID, { jobId: it.jobId }, 'original')") >= 0, '确认页应以 original 阶段审核原图');
+    assert.ok(confirmSrc.indexOf('api.commitUploadRecord(') >= 0, '确认页应在审核后提交归档');
+  });
+
+  await test('K8 上传步骤精简为 3 步且无原图上传阶段', function () {
+    const wxml = fs.readFileSync(path.join(MP, 'pages', 'upload', 'upload.wxml'), 'utf8');
+    assert.ok(wxml.indexOf('/ 3') >= 0, '步骤指示应为 / 3');
+    assert.ok(wxml.indexOf('/ 4') < 0, '不得残留 / 4 的四步指示');
+    const uploadSrc = fs.readFileSync(path.join(MP, 'pages', 'upload', 'upload.js'), 'utf8');
+    const stagesBlock = uploadSrc.slice(uploadSrc.indexOf('const STAGES'), uploadSrc.indexOf('};', uploadSrc.indexOf('const STAGES')));
+    assert.ok(stagesBlock.indexOf('uploading') < 0, 'STAGES 不得包含原图 uploading 阶段');
+    ['compressing', 'thumbnail', 'checking', 'analyzing'].forEach(function (key) {
+      assert.ok(stagesBlock.indexOf(key + ':') >= 0, 'STAGES 应保留 ' + key);
+    });
+  });
+
   console.log();
   console.log('[7] 上传页选图预检');
   function pickUpload(inst, files) {

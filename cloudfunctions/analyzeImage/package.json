@@ -4,6 +4,7 @@
   "description": "调视觉多模态模型（Qwen-VL-Plus / Kimi-VL，由 AI_PROVIDER 环境变量切换，默认 qwen）生成花艺六维标签",
   "main": "index.js",
   "dependencies": {
+    "@cloudbase/node-sdk": "2.9.1",
     "wx-server-sdk": "~2.6.3"
   }
 }

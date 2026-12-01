@@ -52,6 +52,8 @@
 .save-all {
   margin-top: 24rpx;
 }
+.upload-track { height: 6rpx; background: #e9efe9; border-radius: 6rpx; margin-top: 14rpx; overflow: hidden; }
+.upload-fill { height: 100%; background: #648170; border-radius: 6rpx; transition: width .2s ease; }
 .bottom-gap {
   height: 60rpx;
 }

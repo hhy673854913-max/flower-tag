@@ -15,6 +15,9 @@ const https = require('https');
 const crypto = require('crypto');
 
 cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
+// thumbFileID 由 accessGate 用 @cloudbase/node-sdk getUploadMetadata 预生成（预约态），
+// wx-server-sdk downloadFile 无法解析（报 503003），下载必须走同体系。
+const storage = require('@cloudbase/node-sdk').init({ env: cloud.DYNAMIC_CURRENT_ENV });
 const db = cloud.database();
 const accounts = db.collection('accessAccounts');
 
@@ -275,13 +278,13 @@ exports.main = async (event) => {
   try {
     // 1. 下载分析副本并转 base64
     const downloadStartedAt = Date.now();
-    const file = await cloud.downloadFile({ fileID });
+    const file = await storage.downloadFile({ fileID });
     const openid = cloud.getWXContext().OPENID;
     const jobs = (await db.collection('uploadJobs').where({ ownerOpenid: openid, thumbFileID: fileID, state: 'pending' }).limit(1).get()).data;
     const job = jobs[0];
     const session = job && (await db.collection('uploadJobs').where({ _id: job.sessionId }).limit(1).get()).data[0];
     const account = await getAccount(openid);
-    if (!job || !job.audit || job.audit.version !== 1 || !session || session.state !== 'open'
+    if (!job || !job.audit || job.audit.version !== 1 || !job.audit.thumbHash || !session || session.state !== 'open'
       || session.expiresAt <= Date.now() || !account || account.uploadVersion !== session.uploadVersion
       || job.audit.uploadVersion !== session.uploadVersion
       || crypto.createHash('sha256').update(file.fileContent).digest('hex') !== job.audit.thumbHash) {

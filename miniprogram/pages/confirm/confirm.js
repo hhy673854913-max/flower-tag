@@ -5,13 +5,15 @@ const { DIMENSIONS, FLOWER_ROLES, normalizeTags } = require('../../utils/tagdict
 
 Page({
   data: {
-    items: [],      // { fileID, tempPath, tags, saved, skipped }
+    items: [],      // { jobId, job, fileID, thumbFileID, tempPath, tags, saved, skipped }
     current: 0,
     cur: null,      // 当前编辑副本 { fileID, tempPath, tags }
     dimView: [],    // 各维度选项 + 选中态（WXML 不支持 indexOf 等方法调用，选中态必须在 JS 预计算）
     roles: FLOWER_ROLES,
     remaining: 0,
     saving: false,
+    saveProgress: 0,
+    saveStage: '',
     unknown: false,
     finished: false
   },
@@ -27,7 +29,8 @@ Page({
     const list = pending.map(x => ({
       sessionId: x.sessionId,
       jobId: x.jobId,
-      fileID: x.fileID,
+      job: x.job,
+      fileID: x.fileID || '',
       thumbFileID: x.thumbFileID,
       tempPath: x.tempPath,
       tags: normalizeTags(x.tags),
@@ -58,7 +61,7 @@ Page({
   onHide() { this._visible = false; if (this._flow) this._flow.hide(); onboarding.pageHide(this); },
   onUnload() { this._alive = false; if (this._flow) this._flow.unload(); onboarding.pageHide(this); },
   onUploadCancelled() {
-    if (this._alive) this.setData({ saving: false, unknown: false, finished: true });
+    if (this._alive) this.setData({ saving: false, saveProgress: 0, saveStage: '', unknown: false, finished: true });
   },
   editable() {
     const item = this.data.items[this.data.current];
@@ -188,6 +191,15 @@ Page({
     return c && typeof c[dim] === 'number' && c[dim] < 0.6;
   },
 
+  /** 保存进度反馈：原图上传百分比来自 UploadTask，仅在上传原图阶段展示 */
+  setSaveStage(stage, progress) {
+    if (!this._alive || !this._visible) return;
+    const value = Math.max(0, Math.min(100, Math.floor(Number(progress) || 0)));
+    if (this.data.saveStage !== stage || this.data.saveProgress !== value) {
+      this.setData({ saveStage: stage, saveProgress: value });
+    }
+  },
+
   async saveOne(i) {
     const { items } = this.data;
     const it = items[i];
@@ -197,10 +209,29 @@ Page({
     it.snapshot = it.snapshot || JSON.parse(JSON.stringify(it.tags));
     try {
       await this._flow.checkpoint();
+      // 1. 保存时才上传原图（上传页只传了缩略图）；原图缺失（如重试）时按登记路径重新上传。
+      if (!it.fileID) {
+        this.setSaveStage('uploading', 0);
+        it.fileID = await api.uploadWorkImage(it.tempPath,
+          progress => { if (this._alive && this._flow.alive() && this.data.items[i] === it) this.setSaveStage('uploading', progress); },
+          { job: it.job, controller: this._flow });
+        await this._flow.checkpoint();
+        if (!this._alive || !this._flow.alive()) return false;
+      }
+      // 2. 触发服务端原图审核（缩略图已在上传页审核并绑定摘要）。
+      this.setSaveStage('auditing', 0);
+      const secRes = await api.imgSecCheck(it.fileID, { jobId: it.jobId }, 'original');
+      await this._flow.checkpoint();
+      if (!this._alive || !this._flow.alive()) return false;
+      if (!secRes || !secRes.ok) throw new Error(secRes && secRes.error || '原图审核失败，请重试');
+      // 3. 提交归档：服务端复核双图摘要后写入作品。
+      this.setSaveStage('committing', 0);
       await api.commitUploadRecord(it.sessionId, it.jobId, it.snapshot);
+      this.setSaveStage('', 0);
       this.markSaved(i);
       return true;
     } catch (e) {
+      this.setSaveStage('', 0);
       if (e.validationFailed) {
         it.snapshot = null;
         if (this._alive && this._visible) wx.showToast({ title: e.message, icon: 'none' });
@@ -210,7 +241,7 @@ Page({
       it.unknown = true;
       const saved = await this.reconcileOne(i);
       if (!saved && this._alive && this._flow.alive()) wx.showToast({
-        title: it.unknown ? '保存结果待确认，请核对' : e.message || '保存未完成，可重试', icon: 'none'
+        title: it.unknown ? '保存结果待确认，请核对' : e.message || '原图保存失败，点重试', icon: 'none'
       });
       return saved;
     }
@@ -262,7 +293,7 @@ Page({
     this.setData({ items });
     const saved = await this.saveOne(current);
     if (this._alive && this._flow.alive()) {
-      this.setData({ saving: false });
+      this.setData({ saving: false, saveStage: '', saveProgress: 0 });
       if (saved) this.jumpNext();
     }
   },
@@ -276,7 +307,7 @@ Page({
       try { response = await this._flow.abandon(items[current].jobId); }
       catch (error) {
         if (this._alive && this._flow.alive()) {
-          this.setData({ saving: false });
+          this.setData({ saving: false, saveStage: '', saveProgress: 0 });
           wx.showToast({ title: '跳过未完成，请恢复网络后重试', icon: 'none' });
         }
         return;
@@ -284,12 +315,12 @@ Page({
       if (!this._alive || !this._flow.alive()) return;
       if (response.state === 'committed') {
         this.markSaved(current);
-        this.setData({ saving: false });
+        this.setData({ saving: false, saveStage: '', saveProgress: 0 });
         this.jumpNext();
         return;
       }
       items[current].skipped = true;
-      this.setData({ items, remaining: this.data.remaining - 1, saving: false });
+      this.setData({ items, remaining: this.data.remaining - 1, saving: false, saveStage: '', saveProgress: 0 });
     }
     this.jumpNext();
   },
@@ -317,14 +348,12 @@ Page({
     const { items, current, cur } = this.data;
     items[current].tags = cur.tags;
     this.setData({ items });
-    wx.showLoading({ title: '保存中…' });
     let allSaved = true;
     for (let i = 0; i < items.length; i++) {
       if (!this._alive || !this._flow.alive() || !await this.saveOne(i)) { allSaved = false; break; }
     }
-    wx.hideLoading();
     if (this._alive && this._flow.alive()) {
-      this.setData({ saving: false });
+      this.setData({ saving: false, saveStage: '', saveProgress: 0 });
       if (allSaved) this.finish();
     }
   },
@@ -335,7 +364,7 @@ Page({
     const saved = this.data.items.some(it => it.saved);
     await this._flow.cancel('finish');
     if (!this._alive) return;
-    this.setData({ finished: true, saving: false });
+    this.setData({ finished: true, saving: false, saveStage: '', saveProgress: 0 });
     wx.showToast({ title: saved ? '已保存' : '已放弃未保存图片', icon: saved ? 'success' : 'none' });
     this.returnToWall();
     this._finishing = false;
