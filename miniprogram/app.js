@@ -7,7 +7,7 @@ Page = function (config) {
   if (!config.onShareAppMessage) {
     config.onShareAppMessage = function () {
       return {
-        title: '花艺图库｜花艺作品 AI 打标与检索',
+        title: '花艺图库｜花艺作品打标与检索',
         path: '/pages/index/index'
       };
     };

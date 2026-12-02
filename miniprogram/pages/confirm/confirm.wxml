@@ -22,7 +22,7 @@
           <!-- 花材：主花 / 辅花 / 叶材 -->
           <view class="section-title">
             花材
-            <text class="warn" wx:if="{{cur.tags.confidence.flowers < 0.6}}">⚠ AI 不太确定，请确认</text>
+            <text class="warn" wx:if="{{cur.tags.confidence.flowers < 0.6}}">⚠ 不太确定，请确认</text>
             <text class="hint">（点 ✕ 删除，长按调整角色）</text>
           </view>
           <view class="flower-block" wx:for="{{roles}}" wx:for-item="role" wx:key="key">
@@ -45,7 +45,7 @@
           <block wx:for="{{dimView}}" wx:for-item="dim" wx:for-index="dimIdx" wx:key="key">
             <view class="section-title">
               {{dim.name}}
-              <text class="warn" wx:if="{{cur.tags.confidence[dim.key] < 0.6}}">⚠ AI 不太确定，请确认</text>
+              <text class="warn" wx:if="{{cur.tags.confidence[dim.key] < 0.6}}">⚠ 不太确定，请确认</text>
             </view>
             <view class="chip-wrap">
               <view

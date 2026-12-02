@@ -207,7 +207,7 @@ Page({
     if (trimmed !== value) this.setData({ ['cur.tags.description']: trimmed });
   },
 
-  /** 重新生成说明：按标签调用 AI，styleIndex 循环使用不同风格 */
+  /** 重新生成说明：按标签生成，styleIndex 循环使用不同风格 */
   async regenerateDescription() {
     if (!this.editable() || this.data.descBusy) return;
     const index = this.data.current;

@@ -332,7 +332,7 @@ Page({
     this.setData({ 'record.description': desc, descLen: Math.min(chars.length, 300) });
   },
 
-  /** 重新生成说明：按标签调用 AI，styleIndex 循环使用不同风格 */
+  /** 重新生成说明：按标签生成，styleIndex 循环使用不同风格 */
   async regenerateDescription() {
     if (!this.data.canManage || !this.data.editing || this.data.descBusy) return;
     const r = this.data.record;

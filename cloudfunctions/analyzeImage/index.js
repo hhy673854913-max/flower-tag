@@ -1,9 +1,9 @@
 /**
  * 云函数 analyzeImage
  * 入参：{ fileID } —— thumbs/ 目录下的压缩缩略图（长期保留，本函数只读不删）
- * 行为：调视觉多模态模型生成六维标签（Qwen-VL / Kimi-VL 双模型适配）
+ * 行为：识别图片生成六维标签（视觉识别双提供方适配）
  * 环境变量：
- *   AI_PROVIDER       可选，模型提供方：qwen（默认）/ kimi
+ *   AI_PROVIDER       可选，识别提供方：qwen（默认）/ kimi
  *   DASHSCOPE_API_KEY qwen 模式必填，阿里云百炼 API Key
  *   QWEN_MODEL        可选，默认 qwen-vl-plus
  *   QWEN_ENABLE_THINKING 可选，true/false；qwen3.7-flash 默认 false，其他模型默认不传
@@ -116,7 +116,7 @@ function thinkingOptions(provider) {
 
 const COLORS = ['红', '粉', '橙', '黄', '绿', '紫', '蓝', '白', '香槟色', '复古色', '混色'];
 
-// AI 常见说法 → 标准枚举 的映射（含"色"字后缀的兜底在 normColor 里处理）
+// 识别常见说法 → 标准枚举 的映射（含"色"字后缀的兜底在 normColor 里处理）
 const COLOR_ALIAS = {
   '香槟': '香槟色', '奶白': '白', '米白': '白', '纯白': '白', '象牙白': '白', '乳白': '白',
   '橘': '橙', '橘红': '橙', '橘黄': '橙', '金黄': '黄', '淡黄': '黄', '鹅黄': '黄',
@@ -126,7 +126,7 @@ const COLOR_ALIAS = {
   '彩色': '混色', '多色': '混色', '缤纷': '混色', '彩虹': '混色'
 };
 
-/** 把 AI 输出的颜色说法归一到枚举；归一不了返回 null */
+/** 把识别输出的颜色说法归一到枚举；归一不了返回 null */
 function normColor(v) {
   if (typeof v !== 'string') return null;
   const s = v.trim();
@@ -196,11 +196,11 @@ function postJson(url, headers, body) {
         try {
           resolve(JSON.parse(buf));
         } catch (e) {
-          reject(new Error('AI 接口返回非 JSON：' + buf.slice(0, 200)));
+          reject(new Error('识别接口返回非 JSON：' + buf.slice(0, 200)));
         }
       });
     });
-    req.on('timeout', () => req.destroy(new Error('AI 接口超时')));
+    req.on('timeout', () => req.destroy(new Error('识别接口超时')));
     req.on('error', reject);
     req.write(data);
     req.end();
@@ -208,7 +208,7 @@ function postJson(url, headers, body) {
 }
 
 function extractJson(text) {
-  if (!text) throw new Error('AI 返回为空');
+  if (!text) throw new Error('识别返回为空');
   let s = text.trim();
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) s = fence[1].trim();
@@ -240,10 +240,10 @@ async function generateText(messages, options) {
     { Authorization: 'Bearer ' + provider.apiKey },
     Object.assign({ model: provider.model, messages }, opts.requestBody || {})
   );
-  if (resp.error) throw new Error(resp.error.message || 'AI 接口报错（' + provider.name + '）');
+  if (resp.error) throw new Error(resp.error.message || '识别接口报错（' + provider.name + '）');
   const content = resp.choices && resp.choices[0] && resp.choices[0].message
     ? resp.choices[0].message.content : '';
-  if (!content) throw new Error('AI 返回为空');
+  if (!content) throw new Error('识别返回为空');
   return content;
 }
 
@@ -333,7 +333,7 @@ async function regenerateDescription(event, openid) {
       { role: 'user', content: lines }
     ]);
     const description = [...String(text || '').trim()].slice(0, 300).join('');
-    if (!description) return { ok: false, error: 'AI 返回为空，请重试' };
+    if (!description) return { ok: false, error: '生成结果为空，请重试' };
     return { ok: true, description, styleIndex, styleName: style.name };
   } catch (error) {
     console.warn('regenerateDescription 失败：', error && error.message || error);
@@ -423,7 +423,7 @@ exports.main = async (event) => {
     );
     timing.modelMs = Date.now() - modelStartedAt;
 
-    if (resp.error) throw new Error(resp.error.message || 'AI 接口报错（' + provider.name + '）');
+    if (resp.error) throw new Error(resp.error.message || '识别接口报错（' + provider.name + '）');
     const content = resp.choices && resp.choices[0] && resp.choices[0].message
       ? resp.choices[0].message.content : '';
     const tags = normalize(extractJson(content));

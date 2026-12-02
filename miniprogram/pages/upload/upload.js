@@ -7,7 +7,7 @@ const STAGES = {
   compressing: { label: '正在生成缩略图', hint: '为图片分析和作品列表准备轻量副本', step: 1 },
   thumbnail: { label: '正在上传缩略图', hint: '接下来会检查图片并整理标签', step: 1 },
   checking: { label: '正在检查图片', hint: '图片检查结束后开始分析', step: 2 },
-  analyzing: { label: 'AI 正在整理标签', hint: '', step: 3 }
+  analyzing: { label: '正在整理标签', hint: '', step: 3 }
 };
 // 这些是等待提示，并非模型内部各维度的识别进度。
 const ANALYSIS_HINTS = [
@@ -205,7 +205,7 @@ Page({
     } finally { this._choosing = false; }
   },
 
-  /** 逐张处理：生成缩略图 → 上传缩略图 → 审核缩略图 → AI 打标；原图留到确认页保存时再传 */
+  /** 逐张处理：生成缩略图 → 上传缩略图 → 审核缩略图 → 整理标签；原图留到确认页保存时再传 */
   async processAll() {
     const controller = this._flow;
     this.setData({ running: true });
@@ -237,7 +237,7 @@ Page({
       await checkpoint();
       this.setData({ [key + '.jobId']: job.jobId, [key + '.job']: job, [key + '.sessionId']: controller.sessionId, [key + '.error']: '' });
 
-      // 1. 生成压缩缩略图上传 thumbs/（长期保存：列表/详情展示 + AI 分析共用，不覆盖原图）
+      // 1. 生成压缩缩略图上传 thumbs/（长期保存：列表/详情展示与标签整理共用，不覆盖原图）
       // 原图不在上传页传输，留到确认页保存时上传；先等比降尺寸再压缩，缩略图上传显著更快。
       this.setStage(i, 'compressing');
       const thumbPath = await imageUtils.compressThumb(item.tempPath);
@@ -260,7 +260,7 @@ Page({
       this.setStage(i, 'analyzing');
       const result = await api.analyzeImage(thumbFileID);
       await checkpoint();
-      if (!result || !result.ok) throw new Error(result && result.error || 'AI 分析失败');
+      if (!result || !result.ok) throw new Error(result && result.error || '标签整理失败');
 
       this.setData({
         [key + '.status']: 'done',
