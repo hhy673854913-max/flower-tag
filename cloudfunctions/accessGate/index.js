@@ -524,16 +524,15 @@ exports.main = async (event = {}) => {
       const ids = [...new Set(event.ids)];
       if (ids.length > 200) fail('一次最多删除 200 件作品，请分批操作');
       if (ids.some(id => typeof id !== 'string' || !id || id.length > 256)) fail('作品参数无效');
-      // 逐件复用单件删除语义；越权或失效项计入 failed，不中断整批。
+      // 逐件复用单件删除语义；串行执行避免同一账号事务并发冲突，越权或失效项计入 failed，不中断整批。
       const deleted = [];
       const failed = [];
       for (let i = 0; i < ids.length; i += 20) {
         const batch = ids.slice(i, i + 20);
-        const results = await Promise.all(batch.map(async id => {
-          try { await removeOwnedRecord(id, openid); return { id }; }
-          catch (error) { return { id, error: String(error && error.message || error) || '删除失败' }; }
-        }));
-        results.forEach(item => { if (item.error) failed.push({ id: item.id, error: item.error }); else deleted.push(item.id); });
+        for (const id of batch) {
+          try { await removeOwnedRecord(id, openid); deleted.push(id); }
+          catch (error) { failed.push({ id, error: String(error && error.message || error) || '删除失败' }); }
+        }
       }
       return { ok: true, deleted, failed };
     }
